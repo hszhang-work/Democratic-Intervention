@@ -1,0 +1,1690 @@
+---
+title: "Duration8"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    df_print: paged
+date: "2026-06-23"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  comment = NA,
+  fig.width = 7,
+  fig.height = 5,
+  out.width = "100%"
+)
+
+options(width = 2000)
+options(pillar.width = Inf)
+options(tibble.width = Inf)
+options(tibble.print_max = Inf)
+options(tibble.print_min = Inf)
+```
+
+```{r libraries-and-helpers, results='hide'}
+library(dplyr)
+library(readr)
+library(tidyr)
+library(stringr)
+library(readxl)
+library(data.table)
+library(haven)
+library(ggplot2)
+library(survival)
+library(sandwich)
+library(lmtest)
+library(forcats)
+library(broom)
+library(tibble)
+library(purrr)
+library(kableExtra)
+library(ggtext)
+library(grid)
+library(cowplot)
+library(gridtext)
+
+# Project settings
+
+# Current code follows the previous project coding: democratic = v2x_regime_amb > 4.
+DEMOCRACY_CUTOFF <- 4
+
+# NMC milex is rescaled for readability in model output and plots.
+MILEX_SCALE <- 1e7
+MILEX_SCALE_LABEL <- "NMC milex / 10,000,000"
+
+# Set to FALSE if the team wants the full observed range.
+TRIM_MILEX_GRID <- TRUE
+
+# TRUE only if you also want to print extra year-10 hazard figures in the HTML.
+PRINT_OPTIONAL_YEAR10_HAZARD_FIGURES <- FALSE
+
+# switch the new elapsed-time interaction Figures 31-35 to probit.
+MAIN_RECURRENCE_LINK <- "logit"
+ELAPSED_TIME_LINK <- "probit"
+
+OUTPUT_DIR <- "duration5_updated_outputs"
+dir.create(OUTPUT_DIR, showWarnings = FALSE, recursive = TRUE)
+
+# Helper for sending code across machines: use the first filename that exists.
+# This lets the script run with either Hongsen's original local filenames or the cleaner filenames.
+project_file <- function(...) {
+  candidates <- c(...)
+  hit <- candidates[file.exists(candidates)]
+  if (length(hit) > 0) return(hit[1])
+  stop(
+    "None of the following required files were found in the working directory: ",
+    paste(candidates, collapse = ", "),
+    call. = FALSE
+  )
+}
+
+# ============================================================
+# General helpers
+
+mean_na <- function(x) {
+  x <- as.numeric(x)
+  if (all(is.na(x))) return(NA_real_)
+  mean(x, na.rm = TRUE)
+}
+
+binary_any_na <- function(x) {
+  x <- as.integer(x)
+  if (all(is.na(x))) return(NA_integer_)
+  as.integer(any(x == 1L, na.rm = TRUE))
+}
+
+# Pull the first available column from a dataset, allowing aliases across collaborators' scripts.
+first_existing_col <- function(data, candidates, required = TRUE) {
+  candidates <- unique(tolower(candidates))
+  nm_lower <- tolower(names(data))
+  hit <- names(data)[match(candidates, nm_lower, nomatch = 0)]
+  hit <- hit[hit != ""]
+  if (length(hit) > 0) return(hit[1])
+  if (required) {
+    stop(
+      "None of the following columns were found: ",
+      paste(candidates, collapse = ", "),
+      call. = FALSE
+    )
+  }
+  NA_character_
+}
+
+pull_numeric_col <- function(data, candidates, required = TRUE) {
+  col <- first_existing_col(data, candidates, required = required)
+  if (is.na(col)) return(rep(NA_real_, nrow(data)))
+  as.numeric(data[[col]])
+}
+
+mode_int <- function(x) {
+  x <- x[!is.na(x)]
+  if (length(x) == 0) return(NA_integer_)
+  ux <- sort(unique(x))
+  ux[which.max(tabulate(match(x, ux)))]
+}
+
+sig_marks <- function(p) {
+  p <- as.numeric(p)
+  dplyr::case_when(
+    is.na(p)   ~ "",
+    p < 0.001  ~ "***",
+    p < 0.01   ~ "**",
+    p < 0.05   ~ "*",
+    p < 0.1    ~ "†",
+    TRUE       ~ ""
+  )
+}
+
+# This function replaces the old Duration5 rescale_output_se().
+tidy_exp_ci <- function(fit, model_type, model_name) {
+  broom::tidy(fit) %>%
+    dplyr::mutate(
+      model_type = model_type,
+      model_name = model_name,
+      conf.low   = estimate - 1.96 * std.error,
+      conf.high  = estimate + 1.96 * std.error,
+      sig        = sig_marks(p.value),
+      exp_est    = exp(estimate),
+      exp_low    = exp(conf.low),
+      exp_high   = exp(conf.high),
+      term       = pretty_term(term)
+    ) %>%
+    dplyr::select(
+      model_type, model_name, term,
+      estimate, std.error, statistic, p.value, sig,
+      conf.low, conf.high, exp_est, exp_low, exp_high
+    )
+}
+
+# Use this for probit models, where exponentiating coefficients is not substantively meaningful.
+tidy_glm_ci <- function(fit, model_type, model_name) {
+  broom::tidy(fit) %>%
+    dplyr::mutate(
+      model_type = model_type,
+      model_name = model_name,
+      conf.low   = estimate - 1.96 * std.error,
+      conf.high  = estimate + 1.96 * std.error,
+      sig        = sig_marks(p.value),
+      term       = pretty_term(term)
+    ) %>%
+    dplyr::select(
+      model_type, model_name, term,
+      estimate, std.error, statistic, p.value, sig,
+      conf.low, conf.high
+    )
+}
+
+# ============================================================
+# Pretty labels
+
+VAR_LABELS <- c(
+  regime_type_int   = "Democratic Intervener Present",
+  v2x_regime_amb    = "Regime Type (Intervener)",
+  electoral_demo    = "Electoral Democracy",
+  transparency      = "Transparency",
+  human_rights      = "Human Rights",
+  presidentialism   = "Presidentialism",
+  v2x_polyarchy     = "Electoral Democracy",
+  v2x_freexp_altinf = "Transparency",
+  v2x_freexp        = "Freedom of Expression",
+  v2x_civlib        = "Human Rights",
+  v2xcl_rol         = "Human Rights",
+  v2x_rol           = "Human Rights",
+  v2xnp_pres        = "Presidentialism",
+  coldwar           = "Cold War",
+  milexratio        = "Relative Power",
+  relative_power    = "Relative Power",
+  cont              = "Contiguous Intervener",
+  contiguous_intervener = "Contiguous Intervener",
+  contiguous_actors = "Contiguous Crisis Actors",
+  milint            = "Military Intervention Present",
+  grave_threat      = "Grave/Existential Threat",
+  gravcr            = "Grave/Existential Threat",
+  protrac           = "Protracted Conflict",
+  milexint          = "Military Capability of Third Parties",
+  ties_to_both      = "Ties to Both Parties",
+  ties_to_one       = "Ties to One Party",
+  regime_diff       = "Regime Difference",
+  time_at_risk      = "Time at Risk"
+)
+
+REGIME_DIFF_LEVELS <- c(
+  "0" = "Both Autocracies",
+  "1" = "Democracy and Autocracy",
+  "2" = "Both Democracies"
+)
+
+pretty_var_label <- function(x) {
+  x_chr <- as.character(x)
+  dplyr::if_else(x_chr %in% names(VAR_LABELS), unname(VAR_LABELS[x_chr]), x_chr)
+}
+
+pretty_term <- function(term) {
+  out <- as.character(term)
+  out <- gsub("I\\(time_at_risk\\^3\\)", "Time at Risk³", out)
+  out <- gsub("I\\(time_at_risk\\^2\\)", "Time at Risk²", out)
+  out <- gsub("\\bregime_diff0\\b", "Both Autocracies", out)
+  out <- gsub("\\bregime_diff1\\b", "Democracy and Autocracy", out)
+  out <- gsub("\\bregime_diff2\\b", "Both Democracies", out)
+
+  var_names <- names(VAR_LABELS)[order(nchar(names(VAR_LABELS)), decreasing = TRUE)]
+  for (v in var_names) {
+    out <- gsub(paste0("\\b", v, "\\b"), VAR_LABELS[[v]], out)
+  }
+  out <- gsub(":", " × ", out, fixed = TRUE)
+  out
+}
+
+SIG_NOTE <- "Note: † p<0.1, * p<0.05, ** p<0.01, *** p<0.001"
+
+add_term_col <- function(k, df) {
+  if ("term" %in% names(df)) {
+    term_col <- match("term", names(df))
+    kableExtra::column_spec(k, term_col, width = "26em", extra_css = "white-space:nowrap;")
+  } else {
+    k
+  }
+}
+
+decorate_sig <- function(df) {
+  if ("sig" %in% names(df)) {
+    df$sig <- kableExtra::cell_spec(
+      df$sig,
+      format = "html",
+      extra_css = "font-family: 'Courier New', Courier, monospace !important; font-weight: 700 !important; text-align: center !important;"
+    )
+  }
+  df
+}
+
+kbl_scroll <- function(df, caption = NULL, height = "450px") {
+  df <- as.data.frame(df)
+  df <- decorate_sig(df)
+
+  knitr::kable(df, format = "html", caption = caption, digits = 4, escape = FALSE) |>
+    kableExtra::kable_styling(full_width = FALSE, fixed_thead = TRUE, font_size = 12) |>
+    add_term_col(df) |>
+    kableExtra::scroll_box(width = "100%", height = height)
+}
+
+# ============================================================
+# 1. Main frame: crisis dyad
+
+icb_dyad <- read.csv(project_file("icbdy_v15.csv")) %>%
+  dplyr::select(
+    crdynum, namea, statea, nameb, stateb, crisname, crisno,
+    trgyrdy, trgmody, trgdady, trmyrdy, trmmody, trmdady,
+    actnuma, actnumb
+  ) %>%
+  dplyr::rename(
+    statea_COW = statea,
+    stateb_COW = stateb
+  ) %>%
+  dplyr::distinct()
+
+# ============================================================
+# 2. Incorporate COW, GWN and ISO country code
+
+GWN_COW_ISO <- readxl::read_excel(project_file("Data_GWN_COW_ISO.xlsx", "GWN_COW_ISO.xlsx")) %>%
+  dplyr::select(COW_Code, COW_Name, COW_Abbr, GWN_Code, GWN_Name, GWN_Abbr, ISO3)
+
+icb_dyad <- icb_dyad %>%
+  dplyr::mutate(
+    statea_COW = as.integer(statea_COW),
+    stateb_COW = as.integer(stateb_COW)
+  )
+
+GWN_COW_ISO <- GWN_COW_ISO %>%
+  dplyr::mutate(
+    COW_Code = as.integer(COW_Code),
+    GWN_Code = as.integer(GWN_Code),
+    ISO3     = as.character(ISO3)
+  )
+
+cow_lookup <- GWN_COW_ISO %>%
+  dplyr::select(COW_Code, GWN_Code, ISO3) %>%
+  dplyr::distinct(COW_Code, .keep_all = TRUE)
+
+icb_dyad <- icb_dyad %>%
+  dplyr::left_join(
+    cow_lookup %>% dplyr::rename(statea_COW = COW_Code, statea_GWN = GWN_Code, statea_ISO3 = ISO3),
+    by = "statea_COW"
+  ) %>%
+  dplyr::left_join(
+    cow_lookup %>% dplyr::rename(stateb_COW = COW_Code, stateb_GWN = GWN_Code, stateb_ISO3 = ISO3),
+    by = "stateb_COW"
+  )
+
+# ============================================================
+# 3. Incorporate ICB1 crisis-level controls
+#   - PROTRAC: 1 -> 0; 2/3 -> 1
+#   - GRAVCR binary: 5 or 6 -> 1; otherwise 0
+
+icb1_select <- read.csv(project_file("ICB1 v15 data.csv", "icb1v15.csv")) %>%
+  dplyr::mutate(
+    crisno  = as.integer(crisno),
+    protrac = as.integer(protrac),
+    gravcr  = as.integer(gravcr)
+  ) %>%
+  dplyr::select(crisno, iwcmb, protrac, gravcr) %>%
+  dplyr::transmute(
+    crisno,
+    iwc_sys = iwcmb,
+    protrac = dplyr::case_when(
+      protrac == 1L ~ 0L,
+      protrac %in% c(2L, 3L) ~ 1L,
+      TRUE ~ NA_integer_
+    ),
+    grave_threat = dplyr::case_when(
+      gravcr %in% c(5L, 6L) ~ 1L,
+      is.na(gravcr) ~ NA_integer_,
+      TRUE ~ 0L
+    )
+  ) %>%
+  dplyr::distinct(crisno, .keep_all = TRUE)
+
+icb_dyad <- icb_dyad %>%
+  dplyr::left_join(icb1_select, by = "crisno")
+
+# ============================================================
+# 4. Incorporate ICB2 actor-level intra-war indicators
+
+icb2_select <- read.csv(project_file("ICB2 v15 data.csv", "icb2v15.csv")) %>%
+  dplyr::mutate(
+    crisno = as.integer(crisno),
+    cracid = as.integer(cracid),
+    cracno = as.integer(cracno)
+  ) %>%
+  dplyr::select(crisno, cracid, cracno, iwc)
+
+icb_dyad <- icb_dyad %>%
+  dplyr::left_join(
+    icb2_select %>% dplyr::rename(iwc_act_a = iwc),
+    by = c("crisno", "statea_GWN" = "cracid", "actnuma" = "cracno")
+  ) %>%
+  dplyr::left_join(
+    icb2_select %>% dplyr::rename(iwc_act_b = iwc),
+    by = c("crisno", "stateb_GWN" = "cracid", "actnumb" = "cracno")
+  ) %>%
+  dplyr::mutate(
+    iwc_act_a = dplyr::if_else(actnuma == 9999, 9999, iwc_act_a),
+    iwc_act_b = dplyr::if_else(actnumb == 9999, 9999, iwc_act_b)
+  )
+
+# ============================================================
+# 5. Build combined_crisno for intra-war phases
+
+icb_dyad <- icb_dyad %>%
+  dplyr::mutate(
+    crisno = as.integer(crisno),
+    combined_crisno = as.integer(crisno)
+  )
+
+combined_groups <- list(
+  `16`  = c(18, 25),
+  `54`  = c(65, 67),
+  `74`  = c(77, 78, 79, 81, 82, 83, 84, 85, 88, 89, 90, 91, 92, 93, 94, 95, 97, 99, 100, 101, 103, 107),
+  `109` = c(116, 127),
+  `120` = c(128),
+  `132` = c(133, 140),
+  `195` = c(209, 212, 219),
+  `210` = c(213, 225, 230, 237, 241, 246, 249, 258),
+  `317` = c(335, 348, 361, 385),
+  `426` = c(483),
+  `474` = c(496)
+)
+
+combined_names <- c(
+  `16`  = "Greece Turkey War",
+  `54`  = "Spanish Civil War",
+  `74`  = "WW2",
+  `109` = "INDONESIA INDEP.",
+  `120` = "Arab/Israel Conflict",
+  `132` = "Korean War",
+  `195` = "Yemen War",
+  `210` = "Vietnam War",
+  `317` = "Iran/Iraq Conflict",
+  `426` = "Uganda/Rwanda Conflict",
+  `474` = "Iran/Saudi Conflict"
+)
+
+for (anchor in names(combined_groups)) {
+  anchor_i <- as.integer(anchor)
+  members  <- combined_groups[[anchor]]
+  icb_dyad$combined_crisno[icb_dyad$crisno %in% members] <- anchor_i
+}
+
+for (anchor in names(combined_names)) {
+  anchor_i <- as.integer(anchor)
+  icb_dyad$crisname[icb_dyad$crisno == anchor_i] <- combined_names[[anchor]]
+}
+
+combined_phase_lookup <- icb_dyad %>%
+  dplyr::select(combined_crisno, crisno) %>%
+  dplyr::mutate(combined_crisno = as.integer(combined_crisno), crisno = as.integer(crisno)) %>%
+  dplyr::distinct(combined_crisno, crisno) %>%
+  dplyr::group_by(combined_crisno) %>%
+  dplyr::summarise(crisno = list(sort(unique(crisno))), .groups = "drop")
+
+combined_crisname_lookup <- icb_dyad %>%
+  dplyr::mutate(crisno = as.integer(crisno), combined_crisno = as.integer(combined_crisno)) %>%
+  dplyr::filter(crisno == combined_crisno) %>%
+  dplyr::select(combined_crisno, crisname_combined = crisname) %>%
+  dplyr::distinct(combined_crisno, .keep_all = TRUE)
+
+# ============================================================
+# 6. Collapse intra-war phases inside dyad and expand duration
+
+icb_dyad_unprocessed <- icb_dyad
+crisis_dyad_duration <- data.frame()
+
+while (nrow(icb_dyad_unprocessed) > 0) {
+  a <- icb_dyad_unprocessed$statea_COW[1]
+  b <- icb_dyad_unprocessed$stateb_COW[1]
+
+  match_idx <- which(
+    (icb_dyad_unprocessed$statea_COW == a & icb_dyad_unprocessed$stateb_COW == b) |
+      (icb_dyad_unprocessed$statea_COW == b & icb_dyad_unprocessed$stateb_COW == a)
+  )
+
+  icb_dyad_processing <- icb_dyad_unprocessed[match_idx, ]
+  icb_dyad_unprocessed <- icb_dyad_unprocessed[-match_idx, ]
+
+  icb_dyad_processing <- icb_dyad_processing %>%
+    dplyr::mutate(
+      trg_date = as.Date(sprintf("%04d-%02d-%02d", trgyrdy, trgmody, trgdady)),
+      trm_date = as.Date(sprintf("%04d-%02d-%02d", trmyrdy, trmmody, trmdady))
+    ) %>%
+    dplyr::group_by(combined_crisno) %>%
+    dplyr::summarise(
+      crisno      = list(sort(unique(crisno))),
+      crdynum     = dplyr::first(crdynum),
+      crisname    = dplyr::first(crisname),
+      namea       = dplyr::first(namea),
+      nameb       = dplyr::first(nameb),
+      trg_date    = min(trg_date, na.rm = TRUE),
+      trm_date    = max(trm_date, na.rm = TRUE),
+      statea_COW  = dplyr::first(statea_COW),
+      stateb_COW  = dplyr::first(stateb_COW),
+      statea_GWN  = dplyr::first(statea_GWN),
+      stateb_GWN  = dplyr::first(stateb_GWN),
+      statea_ISO3 = dplyr::first(statea_ISO3),
+      stateb_ISO3 = dplyr::first(stateb_ISO3),
+      actnuma     = dplyr::first(actnuma),
+      actnumb     = dplyr::first(actnumb),
+      iwc_sys     = dplyr::first(iwc_sys),
+      iwc_act_a   = dplyr::first(iwc_act_a),
+      iwc_act_b   = dplyr::first(iwc_act_b),
+      protrac      = binary_any_na(protrac),
+      grave_threat = binary_any_na(grave_threat),
+      .groups = "drop"
+    ) %>%
+    dplyr::arrange(trg_date) %>%
+    dplyr::mutate(
+      trgyrdy = as.integer(format(trg_date, "%Y")),
+      trgmody = as.integer(format(trg_date, "%m")),
+      trgdady = as.integer(format(trg_date, "%d")),
+      trmyrdy = as.integer(format(trm_date, "%Y")),
+      trmmody = as.integer(format(trm_date, "%m")),
+      trmdady = as.integer(format(trm_date, "%d"))
+    ) %>%
+    dplyr::select(-trg_date, -trm_date)
+
+  n <- nrow(icb_dyad_processing)
+
+  for (i in seq_len(n)) {
+    cur <- icb_dyad_processing[i, ]
+    cur_end_date <- as.Date(sprintf("%04d-%02d-%02d", cur$trmyrdy, cur$trmmody, cur$trmdady))
+    cur_end_year <- cur$trmyrdy
+
+    if (i < n) {
+      nxt <- icb_dyad_processing[i + 1, ]
+      nxt_start_date <- as.Date(sprintf("%04d-%02d-%02d", nxt$trgyrdy, nxt$trgmody, nxt$trgdady))
+      nxt_end_date   <- as.Date(sprintf("%04d-%02d-%02d", nxt$trmyrdy, nxt$trmmody, nxt$trmdady))
+      nxt_start_year <- nxt$trgyrdy
+
+      peace_duration <- nxt_start_year - cur_end_year
+
+      if (peace_duration > 10) {
+        for (j in 1:10) {
+          crisis_dyad_duration <- dplyr::bind_rows(crisis_dyad_duration, cbind(cur, year = cur_end_year + j, onset = 0, duration = j))
+        }
+      } else if (peace_duration >= 1 && peace_duration <= 10) {
+        for (j in 1:peace_duration) {
+          crisis_dyad_duration <- dplyr::bind_rows(
+            crisis_dyad_duration,
+            cbind(cur, year = cur_end_year + j, onset = ifelse(j == peace_duration, 1, 0), duration = j)
+          )
+        }
+      } else if (peace_duration <= 0) {
+        if (cur_end_date < nxt_start_date) {
+          crisis_dyad_duration <- dplyr::bind_rows(crisis_dyad_duration, cbind(cur, year = cur_end_year, onset = 1, duration = 0))
+        } else {
+          if (cur_end_date <= nxt_end_date) {
+            # do nothing: next crisis overlaps with current crisis spell
+          } else {
+            icb_dyad_processing[i + 1, ] <- icb_dyad_processing[i, ]
+          }
+        }
+      }
+    } else {
+      peace_duration <- min(10, 2020 - cur_end_year)
+      if (peace_duration >= 1) {
+        for (j in 1:peace_duration) {
+          crisis_dyad_duration <- dplyr::bind_rows(crisis_dyad_duration, cbind(cur, year = cur_end_year + j, onset = 0, duration = j))
+        }
+      }
+    }
+  }
+}
+
+# ============================================================
+# 7. Intervener information
+#   - category_id == 1: conflict parties themselves; exclude from peacemakers
+#   - category_id == 5: military interveners; exclude from regime-variable construction
+#   - milint is constructed BEFORE excluding category 5, so it can be used as a control
+
+DROP_ACTORS <- c("SEATO", "Sihanouk", "UN", "Qaddhafi", "Sadat", "Arab League", "OAS", "Vietcong")
+
+intervener_raw <- read.csv(project_file("icb_interveners_prompt_run_20241122.csv")) %>%
+  dplyr::mutate(
+    crisno = as.integer(crisno),
+    cracid = as.integer(cracid),
+    intervener_category_id = as.integer(intervener_category_id)
+  )
+
+milint_by_crisno <- intervener_raw %>%
+  dplyr::group_by(crisno) %>%
+  dplyr::summarise(
+    milint = as.integer(any(intervener_category_id == 5L, na.rm = TRUE)),
+    .groups = "drop"
+  )
+
+intervener_select <- intervener_raw %>%
+  dplyr::filter(intervener_category_id != 1L, intervener_category_id != 5L) %>%
+  dplyr::filter(!actor %in% DROP_ACTORS) %>%
+  dplyr::select(-crisis_name, -intervener_category) %>%
+  dplyr::rename(intervener_COW = cracid, intervener = actor) %>%
+  dplyr::mutate(intervener_COW = as.integer(intervener_COW)) %>%
+  dplyr::left_join(
+    cow_lookup %>% dplyr::rename(intervener_COW = COW_Code, intervener_GWN = GWN_Code, intervener_ISO3 = ISO3),
+    by = "intervener_COW"
+  )
+
+if (is.list(crisis_dyad_duration$crisno)) {
+  crisis_dyad_duration <- crisis_dyad_duration %>%
+    dplyr::mutate(.row_id = dplyr::row_number(), crisno_all = crisno) %>%
+    tidyr::unnest_longer(crisno, values_to = "crisno", keep_empty = TRUE) %>%
+    dplyr::mutate(crisno = as.integer(crisno)) %>%
+    dplyr::left_join(milint_by_crisno, by = "crisno") %>%
+    dplyr::left_join(intervener_select, by = "crisno", relationship = "many-to-many") %>%
+    dplyr::mutate(milint = dplyr::if_else(is.na(milint), 0L, as.integer(milint))) %>%
+    dplyr::distinct(.row_id, crisno, intervener_COW, intervener_category_id, .keep_all = TRUE) %>%
+    dplyr::select(-.row_id)
+} else {
+  crisis_dyad_duration <- crisis_dyad_duration %>%
+    dplyr::mutate(crisno = as.integer(crisno), crisno_all = as.list(crisno)) %>%
+    dplyr::left_join(milint_by_crisno, by = "crisno") %>%
+    dplyr::left_join(intervener_select, by = "crisno", relationship = "many-to-many") %>%
+    dplyr::mutate(milint = dplyr::if_else(is.na(milint), 0L, as.integer(milint))) %>%
+    dplyr::distinct(crisno, intervener_COW, intervener_category_id, .keep_all = TRUE)
+}
+
+# ============================================================
+# 8. Regime type information
+#   - regime_type_int = 1 if at least one democratic non-military peacemaker is present
+#   - continuous V-Dem traits remain averaged across non-military peacemakers
+
+vdem_raw <- read.csv(project_file("Data_vdem_select.csv"), check.names = FALSE)
+
+cow_col <- first_existing_col(vdem_raw, c("COWcode", "cowcode", "COW_Code", "ccode"))
+year_col <- first_existing_col(vdem_raw, c("year"))
+
+vdem_select <- tibble::tibble(
+  COWcode = as.integer(vdem_raw[[cow_col]]),
+  year = as.integer(vdem_raw[[year_col]]),
+  v2x_regime_amb = pull_numeric_col(vdem_raw, c("v2x_regime_amb")),
+  # Canonical variable names aligned with the matching-model variable list.
+  electoral_demo = pull_numeric_col(vdem_raw, c("electoral_demo", "v2x_polyarchy", "V2x_polyarchy")),
+  presidentialism = pull_numeric_col(vdem_raw, c("presidentialism", "v2xnp_pres", "V2xnp_pres")),
+  transparency = pull_numeric_col(vdem_raw, c("transparency", "v2x_freexp_altinf", "V2x_freexp_altinf", "v2x_freexp")),
+  human_rights = pull_numeric_col(vdem_raw, c("human_rights", "v2x_civlib", "V2x_civlib", "v2xcl_rol", "v2x_rol"))
+) %>%
+  dplyr::filter(!is.na(COWcode)) %>%
+  dplyr::mutate(
+    # Backward-compatible aliases retained for older chunks or collaborator checks.
+    v2x_polyarchy = electoral_demo,
+    v2xnp_pres = presidentialism,
+    v2x_freexp_altinf = transparency,
+    v2x_freexp = transparency,
+    v2x_civlib = human_rights,
+    v2xcl_rol = human_rights
+  ) %>%
+  dplyr::distinct(COWcode, year, .keep_all = TRUE)
+
+crisis_dyad_duration <- crisis_dyad_duration %>%
+  dplyr::mutate(intervener_COW = as.integer(intervener_COW), trmyrdy = as.integer(trmyrdy)) %>%
+  dplyr::left_join(vdem_select, by = c("intervener_COW" = "COWcode", "trmyrdy" = "year"), relationship = "many-to-one") %>%
+  dplyr::mutate(
+    regime_type_int_i = dplyr::case_when(
+      is.na(v2x_regime_amb) ~ NA_integer_,
+      v2x_regime_amb > DEMOCRACY_CUTOFF ~ 1L,
+      TRUE ~ 0L
+    )
+  )
+
+# derive regime_diff from state A/B regimes at crisis termination year
+vdem_amb <- vdem_select %>%
+  dplyr::select(COWcode, year, v2x_regime_amb) %>%
+  dplyr::distinct(COWcode, year, .keep_all = TRUE)
+
+crisis_dyad_duration <- crisis_dyad_duration %>%
+  dplyr::mutate(statea_COW = as.integer(statea_COW), stateb_COW = as.integer(stateb_COW), trmyrdy = as.integer(trmyrdy)) %>%
+  dplyr::left_join(
+    vdem_amb %>% dplyr::rename(v2x_regime_amb_a = v2x_regime_amb),
+    by = c("statea_COW" = "COWcode", "trmyrdy" = "year"),
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::left_join(
+    vdem_amb %>% dplyr::rename(v2x_regime_amb_b = v2x_regime_amb),
+    by = c("stateb_COW" = "COWcode", "trmyrdy" = "year"),
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::mutate(
+    regime_a_bin = dplyr::case_when(
+      is.na(v2x_regime_amb_a) ~ NA_integer_,
+      v2x_regime_amb_a > DEMOCRACY_CUTOFF ~ 1L,
+      TRUE ~ 0L
+    ),
+    regime_b_bin = dplyr::case_when(
+      is.na(v2x_regime_amb_b) ~ NA_integer_,
+      v2x_regime_amb_b > DEMOCRACY_CUTOFF ~ 1L,
+      TRUE ~ 0L
+    ),
+    regime_diff = dplyr::case_when(
+      is.na(regime_a_bin) | is.na(regime_b_bin) ~ NA_integer_,
+      regime_a_bin == 0L & regime_b_bin == 0L ~ 0L,
+      regime_a_bin == 1L & regime_b_bin == 1L ~ 2L,
+      TRUE ~ 1L
+    )
+  )
+
+# ============================================================
+# 9. Cold War
+
+
+crisis_dyad_duration <- crisis_dyad_duration %>%
+  dplyr::mutate(
+    trmyrdy = as.integer(trmyrdy),
+    coldwar = dplyr::case_when(
+      is.na(trmyrdy) ~ NA_integer_,
+      trmyrdy >= 1947L & trmyrdy <= 1991L ~ 1L,
+      TRUE ~ 0L
+    )
+  )
+
+# ============================================================
+# 10. Alliance ties
+
+
+alliance_key <- read.csv(project_file("Data_alliance_v4.1_by_dyad_yearly.csv")) %>%
+  dplyr::select(ccode1, ccode2, year) %>%
+  dplyr::transmute(year = as.integer(year), c1 = as.integer(ccode1), c2 = as.integer(ccode2)) %>%
+  dplyr::filter(!is.na(year), !is.na(c1), !is.na(c2)) %>%
+  dplyr::mutate(c_lo = pmin(c1, c2), c_hi = pmax(c1, c2), alliance = 1L) %>%
+  dplyr::distinct(year, c_lo, c_hi, .keep_all = TRUE) %>%
+  dplyr::select(year, c_lo, c_hi, alliance)
+
+crisis_dyad_duration <- crisis_dyad_duration %>%
+  dplyr::mutate(
+    year_alliance = as.integer(trmyrdy),
+    statea_COW = as.integer(statea_COW),
+    stateb_COW = as.integer(stateb_COW),
+    intervener_COW = as.integer(intervener_COW),
+    A_lo = pmin(statea_COW, intervener_COW),
+    A_hi = pmax(statea_COW, intervener_COW),
+    B_lo = pmin(stateb_COW, intervener_COW),
+    B_hi = pmax(stateb_COW, intervener_COW)
+  ) %>%
+  dplyr::left_join(
+    alliance_key %>% dplyr::rename(alliance_with_a = alliance),
+    by = c("year_alliance" = "year", "A_lo" = "c_lo", "A_hi" = "c_hi")
+  ) %>%
+  dplyr::left_join(
+    alliance_key %>% dplyr::rename(alliance_with_b = alliance),
+    by = c("year_alliance" = "year", "B_lo" = "c_lo", "B_hi" = "c_hi")
+  ) %>%
+  dplyr::mutate(
+    alliance_with_a = dplyr::if_else(is.na(alliance_with_a), 0L, 1L),
+    alliance_with_b = dplyr::if_else(is.na(alliance_with_b), 0L, 1L)
+  ) %>%
+  dplyr::select(-A_lo, -A_hi, -B_lo, -B_hi, -year_alliance)
+
+# ============================================================
+# 11. Military capability
+#   - milexint = mean intervener military expenditure among non-military peacemakers
+#   - milexratio = max(actor A, actor B) / min(actor A, actor B)
+
+
+nmc <- data.table::fread(project_file("NMC-60-abridged.csv"), select = c("ccode", "year", "milex")) %>%
+  dplyr::mutate(ccode = as.integer(ccode), year = as.integer(year), milex = dplyr::na_if(as.numeric(milex), -9)) %>%
+  dplyr::distinct(ccode, year, .keep_all = TRUE)
+
+crisis_dyad_duration <- crisis_dyad_duration %>%
+  dplyr::mutate(intervener_COW = as.integer(intervener_COW), trmyrdy = as.integer(trmyrdy)) %>%
+  dplyr::left_join(nmc %>% dplyr::rename(milexint = milex), by = c("intervener_COW" = "ccode", "trmyrdy" = "year"))
+
+crisis_dyad_duration <- crisis_dyad_duration %>%
+  dplyr::mutate(statea_COW = as.integer(statea_COW), stateb_COW = as.integer(stateb_COW), trmyrdy = as.integer(trmyrdy)) %>%
+  dplyr::left_join(nmc %>% dplyr::rename(milexa = milex), by = c("statea_COW" = "ccode", "trmyrdy" = "year")) %>%
+  dplyr::left_join(nmc %>% dplyr::rename(milexb = milex), by = c("stateb_COW" = "ccode", "trmyrdy" = "year")) %>%
+  dplyr::mutate(
+    milexratio = dplyr::if_else(
+      is.na(milexa) | is.na(milexb) | pmin(milexa, milexb) <= 0,
+      NA_real_,
+      pmax(milexa, milexb) / pmin(milexa, milexb)
+    ),
+    milexratio = dplyr::if_else(is.infinite(milexratio), NA_real_, milexratio)
+  )
+
+# ============================================================
+# 12. Contiguity
+#   - cont = intervener contiguous with either crisis actor
+#   - contiguous_actors = actor A and actor B are contiguous
+
+
+cont_raw <- read.csv(project_file("Data_contdird.csv"))
+
+cont_key <- cont_raw %>%
+  dplyr::transmute(year = as.integer(year), c1 = as.integer(state1no), c2 = as.integer(state2no)) %>%
+  dplyr::filter(!is.na(year), !is.na(c1), !is.na(c2)) %>%
+  dplyr::mutate(c_lo = pmin(c1, c2), c_hi = pmax(c1, c2), cont_any = 1L) %>%
+  dplyr::distinct(year, c_lo, c_hi, .keep_all = TRUE) %>%
+  dplyr::select(year, c_lo, c_hi, cont_any)
+
+crisis_dyad_duration <- crisis_dyad_duration %>%
+  dplyr::mutate(
+    year_contig = as.integer(trmyrdy),
+    statea_COW = as.integer(statea_COW),
+    stateb_COW = as.integer(stateb_COW),
+    intervener_COW = as.integer(intervener_COW),
+    A_lo = pmin(intervener_COW, statea_COW),
+    A_hi = pmax(intervener_COW, statea_COW),
+    B_lo = pmin(intervener_COW, stateb_COW),
+    B_hi = pmax(intervener_COW, stateb_COW),
+    AB_lo = pmin(statea_COW, stateb_COW),
+    AB_hi = pmax(statea_COW, stateb_COW)
+  ) %>%
+  dplyr::left_join(cont_key %>% dplyr::rename(cont_A = cont_any), by = c("year_contig" = "year", "A_lo" = "c_lo", "A_hi" = "c_hi")) %>%
+  dplyr::left_join(cont_key %>% dplyr::rename(cont_B = cont_any), by = c("year_contig" = "year", "B_lo" = "c_lo", "B_hi" = "c_hi")) %>%
+  dplyr::left_join(cont_key %>% dplyr::rename(cont_AB = cont_any), by = c("year_contig" = "year", "AB_lo" = "c_lo", "AB_hi" = "c_hi")) %>%
+  dplyr::mutate(
+    cont = as.integer(!is.na(cont_A) | !is.na(cont_B)),
+    contiguous_actors = as.integer(!is.na(cont_AB))
+  ) %>%
+  dplyr::select(-year_contig, -A_lo, -A_hi, -B_lo, -B_hi, -AB_lo, -AB_hi, -cont_A, -cont_B, -cont_AB)
+
+# ============================================================
+# 13. Build aggregated analysis data
+
+
+crisdy_duration_unaggr <- crisis_dyad_duration %>%
+  dplyr::select(
+    crdynum, combined_crisno, crisno, crisno_all, crisname,
+    trgyrdy, trmyrdy, namea, nameb, onset, duration, year,
+    intervener, intervener_GWN, intervener_COW, intervener_ISO3, intervener_category_id,
+    regime_type_int_i, v2x_regime_amb, electoral_demo, presidentialism, transparency, human_rights,
+    milexint, alliance_with_a, alliance_with_b,
+    regime_diff, coldwar, protrac, grave_threat, milint, milexratio, cont, contiguous_actors
+  ) %>%
+  dplyr::arrange(as.integer(crdynum))
+
+# Step 1: collapse intra-war phases while keeping interveners separate
+crisdy_duration_intra_aggr <- crisdy_duration_unaggr %>%
+  dplyr::mutate(
+    crdynum = as.integer(crdynum),
+    combined_crisno = as.integer(combined_crisno),
+    intervener_COW = as.integer(intervener_COW),
+    intervener_GWN = as.integer(intervener_GWN),
+    intervener_category_id = as.integer(intervener_category_id),
+    alliance_with_a = as.integer(alliance_with_a),
+    alliance_with_b = as.integer(alliance_with_b),
+    regime_type_int_i = as.integer(regime_type_int_i),
+    regime_diff = as.integer(regime_diff),
+    coldwar = as.integer(coldwar),
+    protrac = as.integer(protrac),
+    grave_threat = as.integer(grave_threat),
+    milint = as.integer(milint),
+    cont = as.integer(cont),
+    contiguous_actors = as.integer(contiguous_actors)
+  ) %>%
+  dplyr::group_by(
+    combined_crisno, trgyrdy, trmyrdy, namea, nameb, onset, duration, year,
+    intervener, intervener_GWN, intervener_COW, intervener_ISO3, intervener_category_id,
+    regime_diff, coldwar, protrac, grave_threat, milexratio, cont, contiguous_actors
+  ) %>%
+  dplyr::summarise(
+    crdynum = dplyr::first(crdynum),
+    crisno = dplyr::first(crisno_all),
+    crisname = dplyr::first(crisname),
+    milint = binary_any_na(milint),
+    regime_type_int_i = binary_any_na(regime_type_int_i),
+    v2x_regime_amb = mean_na(v2x_regime_amb),
+    electoral_demo = mean_na(electoral_demo),
+    presidentialism = mean_na(presidentialism),
+    transparency = mean_na(transparency),
+    human_rights = mean_na(human_rights),
+    milexint = mean_na(milexint),
+    alliance_with_a = binary_any_na(alliance_with_a),
+    alliance_with_b = binary_any_na(alliance_with_b),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(crdynum, combined_crisno, year, duration, intervener_COW)
+
+# Step 2: aggregate multiple non-military peacemakers to the crisis-dyad-duration row
+crisdy_duration_aggr <- crisdy_duration_intra_aggr %>%
+  dplyr::group_by(
+    crdynum, combined_crisno, trgyrdy, trmyrdy, namea, nameb, onset, duration, year,
+    regime_diff, coldwar, protrac, grave_threat, milint, milexratio, cont, contiguous_actors
+  ) %>%
+  dplyr::summarise(
+    crisno = dplyr::first(crisno),
+    crisname = dplyr::first(crisname),
+    n_nonmil_interveners = dplyr::n_distinct(intervener_COW[!is.na(intervener_COW)]),
+    intervener_info = list(
+      dplyr::tibble(
+        intervener = as.character(intervener),
+        intervener_GWN = as.integer(intervener_GWN),
+        intervener_COW = as.integer(intervener_COW),
+        intervener_ISO3 = as.character(intervener_ISO3),
+        intervener_category_id = as.integer(intervener_category_id)
+      ) %>%
+        dplyr::filter(!is.na(intervener_COW) & !is.na(intervener)) %>%
+        dplyr::distinct() %>%
+        dplyr::arrange(intervener_COW)
+    ),
+    regime_type_int = binary_any_na(regime_type_int_i),
+    v2x_regime_amb = mean_na(v2x_regime_amb),
+    electoral_demo = mean_na(electoral_demo),
+    presidentialism = mean_na(presidentialism),
+    transparency = mean_na(transparency),
+    human_rights = mean_na(human_rights),
+    milexint = mean_na(milexint),
+    ties_to_both = as.integer(any(alliance_with_a == 1L & alliance_with_b == 1L, na.rm = TRUE)),
+    ties_to_one = as.integer(
+      any((alliance_with_a + alliance_with_b) >= 1L, na.rm = TRUE) &
+        all((alliance_with_a + alliance_with_b) <= 1L, na.rm = TRUE)
+    ),
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(
+    intervener = lapply(intervener_info, function(z) z$intervener),
+    intervener_GWN = lapply(intervener_info, function(z) z$intervener_GWN),
+    intervener_COW = lapply(intervener_info, function(z) z$intervener_COW),
+    intervener_ISO3 = lapply(intervener_info, function(z) z$intervener_ISO3),
+    intervener_category_id = lapply(intervener_info, function(z) z$intervener_category_id),
+    regime_diff = factor(regime_diff, levels = c(0, 1, 2))
+  ) %>%
+  dplyr::select(-intervener_info) %>%
+  dplyr::relocate(crisno, crisname, .after = combined_crisno) %>%
+  dplyr::arrange(crdynum, combined_crisno, year, duration)
+
+crisdy_duration_aggr <- crisdy_duration_aggr %>%
+  dplyr::select(-crisno) %>%
+  dplyr::left_join(combined_phase_lookup, by = "combined_crisno") %>%
+  dplyr::relocate(crisno, .after = combined_crisno) %>%
+  dplyr::left_join(combined_crisname_lookup, by = "combined_crisno") %>%
+  dplyr::mutate(crisname = crisname_combined) %>%
+  dplyr::select(-crisname_combined) %>%
+  dplyr::relocate(crisno, crisname, .after = combined_crisno)
+
+# ============================================================
+# 14. Discrete-time hazard analysis table
+#   - intervention-only: at least one non-military peacemaker
+#   - milexint is rescaled, but model coefficients and SEs are not rescaled
+
+
+crisdy_duration_dischazd <- crisdy_duration_aggr %>%
+  dplyr::filter(n_nonmil_interveners > 0) %>%
+  dplyr::transmute(
+    crdynum = as.integer(crdynum),
+    combined_crisno = as.integer(combined_crisno),
+    year = as.integer(year),
+    duration = as.integer(duration),
+    onset = as.integer(onset),
+    time_at_risk = as.numeric(duration),
+    regime_type_int = as.integer(regime_type_int),
+    v2x_regime_amb = as.numeric(v2x_regime_amb),
+    electoral_demo = as.numeric(electoral_demo),
+    presidentialism = as.numeric(presidentialism),
+    transparency = as.numeric(transparency),
+    human_rights = as.numeric(human_rights),
+    milexint = as.numeric(milexint) / MILEX_SCALE,
+    milexratio = as.numeric(milexratio),
+    relative_power = as.numeric(milexratio),
+    ties_to_both = as.integer(ties_to_both),
+    ties_to_one = as.integer(ties_to_one),
+    regime_diff = factor(as.integer(as.character(regime_diff)), levels = c(0, 1, 2)),
+    coldwar = as.integer(coldwar),
+    cont = as.integer(cont),
+    contiguous_intervener = as.integer(cont),
+    contiguous_actors = as.integer(contiguous_actors),
+    milint = as.integer(milint),
+    grave_threat = as.integer(grave_threat),
+    gravcr = as.integer(grave_threat),
+    protrac = as.integer(protrac)
+  ) %>%
+  dplyr::arrange(crdynum, combined_crisno, year, duration)
+
+# ============================================================
+# 15. Cox PH spell-level table
+
+
+crisdy_duration_coxph <- crisdy_duration_dischazd %>%
+  dplyr::group_by(crdynum, combined_crisno) %>%
+  dplyr::summarise(
+    event = as.integer(any(onset == 1L, na.rm = TRUE)),
+    time = if (any(onset == 1L, na.rm = TRUE)) min(duration[onset == 1L], na.rm = TRUE) else max(duration, na.rm = TRUE),
+    regime_type_int = dplyr::first(regime_type_int),
+    v2x_regime_amb = dplyr::first(v2x_regime_amb),
+    electoral_demo = dplyr::first(electoral_demo),
+    presidentialism = dplyr::first(presidentialism),
+    transparency = dplyr::first(transparency),
+    human_rights = dplyr::first(human_rights),
+    milexint = dplyr::first(milexint),
+    milexratio = dplyr::first(milexratio),
+    relative_power = dplyr::first(relative_power),
+    ties_to_both = dplyr::first(ties_to_both),
+    ties_to_one = dplyr::first(ties_to_one),
+    regime_diff = dplyr::first(regime_diff),
+    coldwar = dplyr::first(coldwar),
+    cont = dplyr::first(cont),
+    contiguous_intervener = dplyr::first(contiguous_intervener),
+    contiguous_actors = dplyr::first(contiguous_actors),
+    milint = dplyr::first(milint),
+    grave_threat = dplyr::first(grave_threat),
+    gravcr = dplyr::first(gravcr),
+    protrac = dplyr::first(protrac),
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(
+    time = as.numeric(time),
+    event = as.integer(event),
+    regime_diff = factor(as.integer(as.character(regime_diff)), levels = c(0, 1, 2))
+  ) %>%
+  dplyr::arrange(crdynum, combined_crisno)
+
+# Save datasets for inspection/reproducibility
+# readr::write_csv() cannot write list-columns directly, so collapse intervener lists first.
+collapse_list_cols <- function(df) {
+  df %>%
+    dplyr::mutate(
+      dplyr::across(
+        where(is.list),
+        ~ vapply(.x, function(z) {
+          if (is.null(z) || length(z) == 0 || all(is.na(z))) {
+            NA_character_
+          } else {
+            paste(z, collapse = ";")
+          }
+        }, character(1))
+      )
+    )
+}
+
+readr::write_csv(collapse_list_cols(crisdy_duration_aggr), file.path(OUTPUT_DIR, "crisdy_duration_aggr_updated.csv"))
+readr::write_csv(crisdy_duration_dischazd, file.path(OUTPUT_DIR, "crisdy_duration_dischazd_updated.csv"))
+readr::write_csv(crisdy_duration_coxph, file.path(OUTPUT_DIR, "crisdy_duration_coxph_updated.csv"))
+```
+
+# Analysis sample summary
+
+```{r sample-summary}
+sample_summary <- tibble::tibble(
+  table = c("Discrete-time person-period", "Spell-level after collapsing person-period rows"),
+  rows = c(nrow(crisdy_duration_dischazd), nrow(crisdy_duration_coxph)),
+  unique_spells = c(
+    dplyr::n_distinct(paste(crisdy_duration_dischazd$crdynum, crisdy_duration_dischazd$combined_crisno)),
+    dplyr::n_distinct(paste(crisdy_duration_coxph$crdynum, crisdy_duration_coxph$combined_crisno))
+  ),
+  recurrence_events = c(
+    sum(crisdy_duration_dischazd$onset == 1L, na.rm = TRUE),
+    sum(crisdy_duration_coxph$event == 1L, na.rm = TRUE)
+  )
+)
+
+kbl_scroll(
+  sample_summary,
+  caption = "Updated duration-model sample: intervention-only, non-military peacemakers used for regime variables",
+  height = "220px"
+)
+```
+
+```{r model-helpers, results='hide'}
+# ============================================================
+# 16. Model helpers after latest feedback
+
+set.seed(1737)
+N_SIM <- 500
+
+TIME_TERMS <- "time_at_risk + I(time_at_risk^2) + I(time_at_risk^3)"
+BASE_CONTROLS <- c(
+  "regime_diff",
+  "coldwar",
+  "relative_power",
+  "contiguous_intervener",
+  "contiguous_actors",
+  "milint",
+  "gravcr",
+  "protrac"
+)
+BASE_CONTROL_TEXT <- paste(BASE_CONTROLS, collapse = " + ")
+
+ADDITIVE_INTERVENER_CONTROLS <- c("milexint", "ties_to_both", "ties_to_one")
+ADDITIVE_INTERVENER_CONTROL_TEXT <- paste(ADDITIVE_INTERVENER_CONTROLS, collapse = " + ")
+
+make_formula <- function(lhs, rhs_terms) {
+  stats::as.formula(paste(lhs, "~", paste(rhs_terms, collapse = " + ")))
+}
+
+fit_logit_milex <- function(xvar) {
+  # For military-expenditure models, include ties_to_both as an additive control.
+  rhs <- c(paste0(xvar, " * milexint"), "ties_to_both", BASE_CONTROL_TEXT, TIME_TERMS)
+  glm(make_formula("onset", rhs), data = crisdy_duration_dischazd, family = binomial(link = MAIN_RECURRENCE_LINK), na.action = na.exclude)
+}
+
+fit_logit_ties <- function(xvar) {
+  # For alliance-ties models, include intervener military expenditure as an additive control.
+  rhs <- c(paste0(xvar, " * ties_to_both"), "milexint", "ties_to_one", BASE_CONTROL_TEXT, TIME_TERMS)
+  glm(make_formula("onset", rhs), data = crisdy_duration_dischazd, family = binomial(link = MAIN_RECURRENCE_LINK), na.action = na.exclude)
+}
+
+fit_logit_time <- function(xvar) {
+  rhs <- c(
+    paste0(xvar, " * time_at_risk"),
+    "I(time_at_risk^2)",
+    "I(time_at_risk^3)",
+    ADDITIVE_INTERVENER_CONTROL_TEXT,
+    BASE_CONTROL_TEXT
+  )
+  glm(make_formula("onset", rhs), data = crisdy_duration_dischazd, family = binomial(link = ELAPSED_TIME_LINK), na.action = na.exclude)
+}
+
+# Representative/reference row for adjusted predictions.
+typical_row <- function(data) {
+  out <- data[1, , drop = FALSE]
+  for (nm in names(data)) {
+    x <- data[[nm]]
+    if (is.factor(x)) {
+      out[[nm]] <- factor(levels(x)[1], levels = levels(x))
+    } else if (is.integer(x)) {
+      out[[nm]] <- as.integer(mode_int(x))
+    } else if (is.numeric(x)) {
+      out[[nm]] <- median(x, na.rm = TRUE)
+    } else {
+      idx <- which(!is.na(x))[1]
+      out[[nm]] <- if (is.na(idx)) NA else x[idx]
+    }
+  }
+  out
+}
+
+set_column_value <- function(df, xvar, value) {
+  if (is.factor(df[[xvar]])) {
+    df[[xvar]] <- factor(value, levels = levels(df[[xvar]]))
+  } else if (is.integer(df[[xvar]])) {
+    df[[xvar]] <- as.integer(value)
+  } else {
+    df[[xvar]] <- as.numeric(value)
+  }
+  df
+}
+
+get_low_high <- function(data, xvar) {
+  x <- data[[xvar]]
+  if (xvar == "regime_type_int") {
+    tibble::tibble(
+      value = c(0, 1),
+      label = c("Non-democratic interveners", "Democratic intervener present")
+    )
+  } else {
+    rng <- range(x, na.rm = TRUE)
+    tibble::tibble(
+      value = rng,
+      label = c(paste0("Minimum ", pretty_var_label(xvar)), paste0("Maximum ", pretty_var_label(xvar)))
+    )
+  }
+}
+
+milex_grid <- function(data) {
+  x <- data$milexint
+  if (TRIM_MILEX_GRID) {
+    lo <- as.numeric(stats::quantile(x, 0.05, na.rm = TRUE))
+    hi <- as.numeric(stats::quantile(x, 0.95, na.rm = TRUE))
+  } else {
+    lo <- min(x, na.rm = TRUE)
+    hi <- max(x, na.rm = TRUE)
+  }
+  if (!is.finite(lo) || !is.finite(hi)) stop("milexint has no finite values.")
+  if (lo == hi) hi <- lo + 1
+  seq(lo, hi, length.out = 100)
+}
+
+# Robust coefficient simulation for GLM predictions.
+# This gives uncertainty bands around predicted probabilities/hazards.
+make_psd <- function(V, eps = 1e-8) {
+  V <- as.matrix(V)
+  V <- (V + t(V)) / 2
+  ee <- eigen(V, symmetric = TRUE)
+  ee$values[ee$values < eps] <- eps
+  ee$vectors %*% diag(ee$values, nrow = length(ee$values)) %*% t(ee$vectors)
+}
+
+coef_draws <- function(fit, n = N_SIM) {
+  b <- stats::coef(fit)
+  ok <- !is.na(b)
+  b <- b[ok]
+  V <- stats::vcov(fit)[ok, ok, drop = FALSE]
+  V <- make_psd(V)
+  MASS::mvrnorm(n = n, mu = b, Sigma = V)
+}
+
+model_matrix_for_fit <- function(fit, newdata) {
+  b <- stats::coef(fit)
+  ok <- !is.na(b)
+  b <- b[ok]
+  tt <- stats::delete.response(stats::terms(fit))
+  X <- stats::model.matrix(tt, newdata)
+  missing_cols <- setdiff(names(b), colnames(X))
+  if (length(missing_cols) > 0) {
+    stop("Newdata model matrix is missing columns: ", paste(missing_cols, collapse = ", "))
+  }
+  X[, names(b), drop = FALSE]
+}
+
+inverse_link_for_fit <- function(fit) {
+  link <- fit$family$link
+  switch(
+    link,
+    logit = stats::plogis,
+    probit = stats::pnorm,
+    cloglog = function(eta) 1 - exp(-exp(eta)),
+    stop("Unsupported binomial link for prediction: ", link, call. = FALSE)
+  )
+}
+
+predict_hazard_ci <- function(fit, newdata, n_sim = N_SIM) {
+  b <- stats::coef(fit)
+  b <- b[!is.na(b)]
+  X <- model_matrix_for_fit(fit, newdata)
+  inv_link <- inverse_link_for_fit(fit)
+  point <- as.numeric(inv_link(X %*% b))
+
+  draws <- coef_draws(fit, n = n_sim)
+  sim <- inv_link(X %*% t(draws))
+  low <- apply(sim, 1, stats::quantile, probs = 0.025, na.rm = TRUE)
+  high <- apply(sim, 1, stats::quantile, probs = 0.975, na.rm = TRUE)
+
+  dplyr::bind_cols(
+    newdata,
+    tibble::tibble(
+      hazard = point,
+      hazard_low = as.numeric(low),
+      hazard_high = as.numeric(high)
+    )
+  )
+}
+
+# 10-year recurrence probability from a discrete-time logit model:
+# P(recurrence within 10 years) = 1 - product_t(1 - annual hazard_t), for t = 1,...,10.
+predict_10yr_recurrence_ci <- function(fit, scenario_data, n_sim = N_SIM) {
+  b <- stats::coef(fit)
+  b <- b[!is.na(b)]
+  draws <- coef_draws(fit, n = n_sim)
+  inv_link <- inverse_link_for_fit(fit)
+
+  purrr::map_dfr(seq_len(nrow(scenario_data)), function(i) {
+    base <- scenario_data[rep(i, 10), , drop = FALSE]
+    base$duration <- 1:10
+    base$time_at_risk <- 1:10
+
+    X <- model_matrix_for_fit(fit, base)
+    annual_point <- as.numeric(inv_link(X %*% b))
+    point <- 1 - prod(1 - annual_point, na.rm = TRUE)
+
+    annual_sim <- inv_link(X %*% t(draws))
+    recur_sim <- 1 - apply(1 - annual_sim, 2, prod, na.rm = TRUE)
+
+    scenario_data[i, , drop = FALSE] %>%
+      dplyr::mutate(
+        prob_recur_10yr = point,
+        prob_recur_10yr_low = as.numeric(stats::quantile(recur_sim, 0.025, na.rm = TRUE)),
+        prob_recur_10yr_high = as.numeric(stats::quantile(recur_sim, 0.975, na.rm = TRUE))
+      )
+  })
+}
+
+# Point predictions for year-10 annual hazard. These are exported as a diagnostic/supplement;
+# the main plots below use probability of recurrence within 10 years.
+predict_year10_hazard_ci <- function(fit, scenario_data, n_sim = N_SIM) {
+  nd <- scenario_data
+  nd$duration <- 10L
+  nd$time_at_risk <- 10
+  predict_hazard_ci(fit, nd, n_sim = n_sim)
+}
+
+plot_prob10_by_milex <- function(fit, fig_no, xvar, title_text) {
+  levels_tbl <- get_low_high(crisdy_duration_dischazd, xvar)
+  grid <- milex_grid(crisdy_duration_dischazd)
+  ref <- typical_row(crisdy_duration_dischazd)
+
+  newdata <- purrr::map2_dfr(levels_tbl$value, levels_tbl$label, function(v, lab) {
+    base <- ref[rep(1, length(grid)), , drop = FALSE]
+    base$milexint <- grid
+    base <- set_column_value(base, xvar, v)
+    base$curve <- lab
+    base
+  })
+
+  pred <- predict_10yr_recurrence_ci(fit, newdata)
+
+  p <- ggplot(pred, aes(x = milexint, y = prob_recur_10yr, linetype = curve)) +
+    geom_ribbon(aes(ymin = prob_recur_10yr_low, ymax = prob_recur_10yr_high, fill = curve), alpha = 0.15, linetype = 0) +
+    geom_line(linewidth = 0.9) +
+    labs(
+      title = paste0("Figure ", fig_no, ": ", title_text),
+      x = paste0("Intervener military expenditure (", MILEX_SCALE_LABEL, ")"),
+      y = "Predicted probability of crisis recurrence within 10 years",
+      linetype = NULL,
+      fill = NULL
+    ) +
+    theme_bw() +
+    theme(legend.position = "bottom")
+
+  ggsave(file.path(OUTPUT_DIR, paste0("Figure_", fig_no, "_prob10_milex_", xvar, ".png")), p, width = 8, height = 5, dpi = 300)
+  readr::write_csv(pred, file.path(OUTPUT_DIR, paste0("Figure_", fig_no, "_prob10_milex_", xvar, "_predictions.csv")))
+  p
+}
+
+plot_prob10_by_ties <- function(fit, fig_no, xvar, title_text) {
+  levels_tbl <- get_low_high(crisdy_duration_dischazd, xvar)
+  ref <- typical_row(crisdy_duration_dischazd)
+
+  newdata <- purrr::map2_dfr(levels_tbl$value, levels_tbl$label, function(v, lab) {
+    base <- ref[rep(1, 2), , drop = FALSE]
+    base$ties_to_both <- c(0L, 1L)
+    base$ties_to_one <- 0L
+    base <- set_column_value(base, xvar, v)
+    base$curve <- lab
+    base
+  })
+
+  pred <- predict_10yr_recurrence_ci(fit, newdata) %>%
+    dplyr::mutate(ties_label = factor(if_else(ties_to_both == 1L, "Yes", "No"), levels = c("No", "Yes")))
+
+  p <- ggplot(pred, aes(x = ties_label, y = prob_recur_10yr, group = curve, linetype = curve, shape = curve)) +
+    geom_line(position = position_dodge(width = 0.25)) +
+    geom_pointrange(aes(ymin = prob_recur_10yr_low, ymax = prob_recur_10yr_high), position = position_dodge(width = 0.25)) +
+    labs(
+      title = paste0("Figure ", fig_no, ": ", title_text),
+      x = "Intervener has alliance ties to both crisis actors",
+      y = "Predicted probability of crisis recurrence within 10 years",
+      linetype = NULL,
+      shape = NULL
+    ) +
+    theme_bw() +
+    theme(legend.position = "bottom")
+
+  ggsave(file.path(OUTPUT_DIR, paste0("Figure_", fig_no, "_prob10_ties_", xvar, ".png")), p, width = 8, height = 5, dpi = 300)
+  readr::write_csv(pred, file.path(OUTPUT_DIR, paste0("Figure_", fig_no, "_prob10_ties_", xvar, "_predictions.csv")))
+  p
+}
+
+
+plot_year10_hazard_by_milex <- function(fit, fig_no, xvar, title_text) {
+  levels_tbl <- get_low_high(crisdy_duration_dischazd, xvar)
+  grid <- milex_grid(crisdy_duration_dischazd)
+  ref <- typical_row(crisdy_duration_dischazd)
+
+  newdata <- purrr::map2_dfr(levels_tbl$value, levels_tbl$label, function(v, lab) {
+    base <- ref[rep(1, length(grid)), , drop = FALSE]
+    base$milexint <- grid
+    base <- set_column_value(base, xvar, v)
+    base$curve <- lab
+    base
+  })
+
+  pred <- predict_year10_hazard_ci(fit, newdata)
+
+  p <- ggplot(pred, aes(x = milexint, y = hazard, linetype = curve)) +
+    geom_ribbon(aes(ymin = hazard_low, ymax = hazard_high, fill = curve), alpha = 0.15, linetype = 0) +
+    geom_line(linewidth = 0.9) +
+    labs(
+      title = paste0("Optional Figure ", fig_no, "H: ", title_text, " at year 10"),
+      x = paste0("Intervener military expenditure (", MILEX_SCALE_LABEL, ")"),
+      y = "Predicted annual hazard rate at year 10\n(conditional annual probability)",
+      linetype = NULL,
+      fill = NULL
+    ) +
+    theme_bw() +
+    theme(legend.position = "bottom")
+
+  ggsave(file.path(OUTPUT_DIR, paste0("Optional_Figure_", fig_no, "H_year10_hazard_milex_", xvar, ".png")), p, width = 8, height = 5, dpi = 300)
+  readr::write_csv(pred, file.path(OUTPUT_DIR, paste0("Optional_Figure_", fig_no, "H_year10_hazard_milex_", xvar, "_predictions.csv")))
+  p
+}
+
+plot_year10_hazard_by_ties <- function(fit, fig_no, xvar, title_text) {
+  levels_tbl <- get_low_high(crisdy_duration_dischazd, xvar)
+  ref <- typical_row(crisdy_duration_dischazd)
+
+  newdata <- purrr::map2_dfr(levels_tbl$value, levels_tbl$label, function(v, lab) {
+    base <- ref[rep(1, 2), , drop = FALSE]
+    base$ties_to_both <- c(0L, 1L)
+    base$ties_to_one <- 0L
+    base <- set_column_value(base, xvar, v)
+    base$curve <- lab
+    base
+  })
+
+  pred <- predict_year10_hazard_ci(fit, newdata) %>%
+    dplyr::mutate(ties_label = factor(if_else(ties_to_both == 1L, "Yes", "No"), levels = c("No", "Yes")))
+
+  p <- ggplot(pred, aes(x = ties_label, y = hazard, group = curve, linetype = curve, shape = curve)) +
+    geom_line(position = position_dodge(width = 0.25)) +
+    geom_pointrange(aes(ymin = hazard_low, ymax = hazard_high), position = position_dodge(width = 0.25)) +
+    labs(
+      title = paste0("Optional Figure ", fig_no, "H: ", title_text, " at year 10"),
+      x = "Intervener has alliance ties to both crisis actors",
+      y = "Predicted annual hazard rate at year 10\n(conditional annual probability)",
+      linetype = NULL,
+      shape = NULL
+    ) +
+    theme_bw() +
+    theme(legend.position = "bottom")
+
+  ggsave(file.path(OUTPUT_DIR, paste0("Optional_Figure_", fig_no, "H_year10_hazard_ties_", xvar, ".png")), p, width = 8, height = 5, dpi = 300)
+  readr::write_csv(pred, file.path(OUTPUT_DIR, paste0("Optional_Figure_", fig_no, "H_year10_hazard_ties_", xvar, "_predictions.csv")))
+  p
+}
+
+plot_hazard_by_elapsed_time <- function(fit, fig_no, xvar, title_text) {
+  levels_tbl <- get_low_high(crisdy_duration_dischazd, xvar)
+  ref <- typical_row(crisdy_duration_dischazd)
+  times <- 1:10
+
+  newdata <- purrr::map2_dfr(levels_tbl$value, levels_tbl$label, function(v, lab) {
+    base <- ref[rep(1, length(times)), , drop = FALSE]
+    base$duration <- times
+    base$time_at_risk <- times
+    base <- set_column_value(base, xvar, v)
+    base$curve <- lab
+    base
+  })
+
+  pred <- predict_hazard_ci(fit, newdata)
+
+  p <- ggplot(pred, aes(x = time_at_risk, y = hazard, linetype = curve)) +
+    geom_ribbon(aes(ymin = hazard_low, ymax = hazard_high, fill = curve), alpha = 0.15, linetype = 0) +
+    geom_line(linewidth = 0.9) +
+    scale_x_continuous(breaks = times) +
+    labs(
+      title = paste0("Figure ", fig_no, ": ", title_text),
+      x = "Elapsed time since crisis termination (years at risk)",
+      y = "Predicted annual hazard rate of recurrence\n(conditional annual probability)",
+      linetype = NULL,
+      fill = NULL
+    ) +
+    theme_bw() +
+    theme(legend.position = "bottom")
+
+  ggsave(file.path(OUTPUT_DIR, paste0("Figure_", fig_no, "_hazard_by_time_", xvar, ".png")), p, width = 8, height = 5, dpi = 300)
+  readr::write_csv(pred, file.path(OUTPUT_DIR, paste0("Figure_", fig_no, "_hazard_by_time_", xvar, "_predictions.csv")))
+  p
+}
+```
+
+# Updated Figures 21-30: predicted probability of recurrence within 10 years
+
+```{r predicted-probability-figures-21-30, results='asis'}
+# ============================================================
+# 17. Original Figure set updated after feedback
+#     These replace the previous Cox hazard-ratio Figures 21-30.
+
+figure_specs_milex <- tibble::tribble(
+  ~fig_no, ~xvar,              ~title,
+  21L,     "regime_type_int",  "Regime type and military expenditure",
+  22L,     "presidentialism",   "Presidentialism and military expenditure",
+  23L,     "human_rights",      "Human rights and military expenditure",
+  24L,     "electoral_demo",    "Electoral democracy and military expenditure",
+  25L,     "transparency",      "Transparency and military expenditure"
+)
+
+figure_specs_ties <- tibble::tribble(
+  ~fig_no, ~xvar,              ~title,
+  26L,     "regime_type_int",  "Regime type and ties to both sides",
+  27L,     "presidentialism",   "Presidentialism and ties to both sides",
+  28L,     "human_rights",      "Human rights and ties to both sides",
+  29L,     "electoral_demo",    "Electoral democracy and ties to both sides",
+  30L,     "transparency",      "Transparency and ties to both sides"
+)
+
+logit_milex_results <- figure_specs_milex %>%
+  dplyr::mutate(
+    fit = purrr::map(xvar, fit_logit_milex),
+    coef = purrr::map2(fit, fig_no, ~ tidy_exp_ci(.x, "Discrete-time logit", paste0("Figure ", .y)))
+  )
+
+logit_ties_results <- figure_specs_ties %>%
+  dplyr::mutate(
+    fit = purrr::map(xvar, fit_logit_ties),
+    coef = purrr::map2(fit, fig_no, ~ tidy_exp_ci(.x, "Discrete-time logit", paste0("Figure ", .y)))
+  )
+
+logit_coef_table <- dplyr::bind_rows(logit_milex_results$coef, logit_ties_results$coef)
+readr::write_csv(logit_coef_table, file.path(OUTPUT_DIR, "figures_21_30_logit_coefficients.csv"))
+
+kbl_scroll(
+  logit_coef_table,
+  caption = paste0("Discrete-time logit coefficient table for updated Figures 21-30. ", SIG_NOTE),
+  height = "650px"
+)
+
+# Support checks for the high-democracy/high-military-expenditure region.
+# These diagnostics help identify whether the right edge of the military-expenditure plots
+# is supported by many cases or by a small number of high-capability interveners.
+support_data <- crisdy_duration_aggr %>%
+  dplyr::filter(n_nonmil_interveners > 0) %>%
+  dplyr::mutate(
+    milexint_scaled = as.numeric(milexint) / MILEX_SCALE,
+    us_intervener = purrr::map_lgl(intervener_COW, ~ any(as.integer(.x) == 2L, na.rm = TRUE))
+  )
+
+support_by_milex <- function(xvar, fig_no, title_text) {
+  x <- support_data[[xvar]]
+  milex_cut <- stats::quantile(support_data$milexint_scaled, 0.90, na.rm = TRUE)
+  if (xvar == "regime_type_int") {
+    tmp <- support_data %>%
+      dplyr::mutate(
+        x_group = dplyr::case_when(
+          .data[[xvar]] == 1L ~ "Democratic/high group",
+          .data[[xvar]] == 0L ~ "Non-democratic/low group",
+          TRUE ~ NA_character_
+        )
+      )
+  } else {
+    x_cut <- stats::quantile(x, 0.75, na.rm = TRUE)
+    tmp <- support_data %>%
+      dplyr::mutate(
+        x_group = dplyr::case_when(
+          .data[[xvar]] >= x_cut ~ "Democratic/high group",
+          .data[[xvar]] < x_cut ~ "Below-high group",
+          TRUE ~ NA_character_
+        )
+      )
+  }
+
+  tmp %>%
+    dplyr::mutate(
+      fig_no = fig_no,
+      variable = xvar,
+      figure_title = title_text,
+      high_milex = milexint_scaled >= milex_cut
+    ) %>%
+    dplyr::filter(!is.na(x_group), !is.na(high_milex)) %>%
+    dplyr::group_by(fig_no, variable, figure_title, x_group, high_milex) %>%
+    dplyr::summarise(
+      n_spells = dplyr::n_distinct(paste(crdynum, combined_crisno)),
+      recurrence_events = sum(onset == 1L, na.rm = TRUE),
+      pct_with_us_intervener = mean(us_intervener, na.rm = TRUE),
+      milex_min = min(milexint_scaled, na.rm = TRUE),
+      milex_median = stats::median(milexint_scaled, na.rm = TRUE),
+      milex_max = max(milexint_scaled, na.rm = TRUE),
+      .groups = "drop"
+    )
+}
+
+milex_support_diagnostics <- purrr::pmap_dfr(
+  list(figure_specs_milex$xvar, figure_specs_milex$fig_no, figure_specs_milex$title),
+  support_by_milex
+)
+
+readr::write_csv(milex_support_diagnostics, file.path(OUTPUT_DIR, "military_expenditure_support_diagnostics.csv"))
+
+kbl_scroll(
+  milex_support_diagnostics,
+  caption = "Support diagnostics for high-democracy/high-military-expenditure regions in Figures 21-25.",
+  height = "420px"
+)
+
+# Export year-10 annual hazard predictions as a diagnostic/supplementary table.
+year10_milex_pred <- purrr::map2_dfr(logit_milex_results$fit, seq_len(nrow(logit_milex_results)), function(fit, i) {
+  xvar <- logit_milex_results$xvar[[i]]
+  levels_tbl <- get_low_high(crisdy_duration_dischazd, xvar)
+  grid <- milex_grid(crisdy_duration_dischazd)
+  ref <- typical_row(crisdy_duration_dischazd)
+  nd <- purrr::map2_dfr(levels_tbl$value, levels_tbl$label, function(v, lab) {
+    base <- ref[rep(1, length(grid)), , drop = FALSE]
+    base$milexint <- grid
+    base <- set_column_value(base, xvar, v)
+    base$curve <- lab
+    base
+  })
+  predict_year10_hazard_ci(fit, nd) %>%
+    dplyr::mutate(fig_no = logit_milex_results$fig_no[[i]], xvar = xvar, moderator = "milexint")
+})
+
+year10_ties_pred <- purrr::map2_dfr(logit_ties_results$fit, seq_len(nrow(logit_ties_results)), function(fit, i) {
+  xvar <- logit_ties_results$xvar[[i]]
+  levels_tbl <- get_low_high(crisdy_duration_dischazd, xvar)
+  ref <- typical_row(crisdy_duration_dischazd)
+  nd <- purrr::map2_dfr(levels_tbl$value, levels_tbl$label, function(v, lab) {
+    base <- ref[rep(1, 2), , drop = FALSE]
+    base$ties_to_both <- c(0L, 1L)
+    base$ties_to_one <- 0L
+    base <- set_column_value(base, xvar, v)
+    base$curve <- lab
+    base
+  })
+  predict_year10_hazard_ci(fit, nd) %>%
+    dplyr::mutate(fig_no = logit_ties_results$fig_no[[i]], xvar = xvar, moderator = "ties_to_both")
+})
+
+readr::write_csv(
+  dplyr::bind_rows(year10_milex_pred, year10_ties_pred),
+  file.path(OUTPUT_DIR, "figures_21_30_year10_annual_hazard_predictions.csv")
+)
+
+for (i in seq_len(nrow(logit_milex_results))) {
+  print(plot_prob10_by_milex(
+    logit_milex_results$fit[[i]],
+    logit_milex_results$fig_no[[i]],
+    logit_milex_results$xvar[[i]],
+    logit_milex_results$title[[i]]
+  ))
+}
+
+for (i in seq_len(nrow(logit_ties_results))) {
+  print(plot_prob10_by_ties(
+    logit_ties_results$fit[[i]],
+    logit_ties_results$fig_no[[i]],
+    logit_ties_results$xvar[[i]],
+    logit_ties_results$title[[i]]
+  ))
+}
+
+# Optional year-10 annual hazard-rate figures. These implement the other version the team mentioned
+# ("predicted hazard rates at year 10"). By default they are saved but not printed in the HTML,
+# because the probability-within-10-years version is the cleaner main Figure 21-30 set.
+optional_year10_hazard_plots <- list()
+for (i in seq_len(nrow(logit_milex_results))) {
+  optional_year10_hazard_plots[[paste0("Figure_", logit_milex_results$fig_no[[i]], "H")]] <- plot_year10_hazard_by_milex(
+    logit_milex_results$fit[[i]],
+    logit_milex_results$fig_no[[i]],
+    logit_milex_results$xvar[[i]],
+    logit_milex_results$title[[i]]
+  )
+}
+for (i in seq_len(nrow(logit_ties_results))) {
+  optional_year10_hazard_plots[[paste0("Figure_", logit_ties_results$fig_no[[i]], "H")]] <- plot_year10_hazard_by_ties(
+    logit_ties_results$fit[[i]],
+    logit_ties_results$fig_no[[i]],
+    logit_ties_results$xvar[[i]],
+    logit_ties_results$title[[i]]
+  )
+}
+if (isTRUE(PRINT_OPTIONAL_YEAR10_HAZARD_FIGURES)) {
+  purrr::walk(optional_year10_hazard_plots, print)
+}
+```
+
+# New Figures 31-35: elapsed-time interaction elapsed-time interactions
+
+```{r time-interaction-figures-31-35, results='asis'}
+# ============================================================
+# 18. Additional figures
+#     These models do NOT include interactions with milexint or alliance ties.
+#     They interact the key democracy/regime variables with elapsed time.
+
+time_figure_specs <- tibble::tribble(
+  ~fig_no, ~xvar,              ~title,
+  31L,     "regime_type_int",  "Democratic vs. non-democratic interveners over elapsed time",
+  32L,     "presidentialism",   "Minimum vs. maximum presidentialism over elapsed time",
+  33L,     "human_rights",      "Minimum vs. maximum human rights over elapsed time",
+  34L,     "electoral_demo",    "Minimum vs. maximum electoral democracy over elapsed time",
+  35L,     "transparency",      "Minimum vs. maximum transparency over elapsed time"
+)
+
+time_results <- time_figure_specs %>%
+  dplyr::mutate(
+    fit = purrr::map(xvar, fit_logit_time),
+    coef = purrr::map2(fit, fig_no, ~ tidy_glm_ci(.x, paste0("Discrete-time ", ELAPSED_TIME_LINK, " with time interaction"), paste0("Figure ", .y)))
+  )
+
+time_coef_table <- dplyr::bind_rows(time_results$coef)
+readr::write_csv(time_coef_table, file.path(OUTPUT_DIR, "figures_31_35_time_interaction_coefficients.csv"))
+
+kbl_scroll(
+  time_coef_table,
+  caption = paste0("Discrete-time probit/logit coefficient table for elapsed-time interaction elapsed-time interaction Figures 31-35. ", SIG_NOTE),
+  height = "650px"
+)
+
+for (i in seq_len(nrow(time_results))) {
+  print(plot_hazard_by_elapsed_time(
+    time_results$fit[[i]],
+    time_results$fig_no[[i]],
+    time_results$xvar[[i]],
+    time_results$title[[i]]
+  ))
+}
+```
+
+# Export complete R session outputs
+
+```{r exports}
+# ============================================================
+# 19. Export summary metadata
+
+model_metadata <- tibble::tibble(
+  item = c(
+    "DEMOCRACY_CUTOFF",
+    "MILEX_SCALE",
+    "TRIM_MILEX_GRID",
+    "PRINT_OPTIONAL_YEAR10_HAZARD_FIGURES",
+    "N_SIM",
+    "MAIN_RECURRENCE_LINK",
+    "ELAPSED_TIME_LINK",
+    "BASE_CONTROLS",
+    "ADDITIVE_INTERVENER_CONTROLS_FOR_TIME_MODELS",
+    "Figures 21-30",
+    "Figures 31-35",
+    "Intervention-only sample",
+    "Military category treatment"
+  ),
+  value = c(
+    as.character(DEMOCRACY_CUTOFF),
+    as.character(MILEX_SCALE),
+    as.character(TRIM_MILEX_GRID),
+    as.character(PRINT_OPTIONAL_YEAR10_HAZARD_FIGURES),
+    as.character(N_SIM),
+    MAIN_RECURRENCE_LINK,
+    ELAPSED_TIME_LINK,
+    paste(BASE_CONTROLS, collapse = "; "),
+    paste(ADDITIVE_INTERVENER_CONTROLS, collapse = "; "),
+    "Discrete-time model using MAIN_RECURRENCE_LINK; predicted probability of crisis recurrence within 10 years; military-expenditure models control for ties_to_both; ties_to_both models control for milexint; optional year-10 annual hazard-rate figures are also saved",
+    "Discrete-time probit by default, following the published Figure 3 example; key democracy/regime variables interacted with elapsed time; y-axis is predicted annual recurrence hazard rate, i.e. conditional annual probability",
+    "Rows retained only when n_nonmil_interveners > 0",
+    "category_id 1 excluded as conflict parties; category_id 5 excluded from regime variables but used to construct milint"
+  )
+)
+
+readr::write_csv(model_metadata, file.path(OUTPUT_DIR, "duration5_updated_model_metadata.csv"))
+kbl_scroll(model_metadata, caption = "Model metadata", height = "350px")
+```
