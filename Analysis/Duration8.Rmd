@@ -68,7 +68,8 @@ PRINT_OPTIONAL_YEAR10_HAZARD_FIGURES <- FALSE
 MAIN_RECURRENCE_LINK <- "logit"
 ELAPSED_TIME_LINK <- "probit"
 
-OUTPUT_DIR <- "duration5_updated_outputs"
+#OUTPUT_DIR <- "duration5_updated_outputs"
+OUTPUT_DIR <- "~/Democratic-Intervention/Analysis/duration5_updated_outputs"
 dir.create(OUTPUT_DIR, showWarnings = FALSE, recursive = TRUE)
 
 # Helper for sending code across machines: use the first filename that exists.
@@ -276,7 +277,8 @@ kbl_scroll <- function(df, caption = NULL, height = "450px") {
 # ============================================================
 # 1. Main frame: crisis dyad
 
-icb_dyad <- read.csv(project_file("icbdy_v15.csv")) %>%
+#icb_dyad <- read.csv(project_file("icbdy_v15.csv")) %>%
+icb_dyad <- read.csv("~/Democratic-Intervention/Data/icbdy_v15.csv") %>%
   dplyr::select(
     crdynum, namea, statea, nameb, stateb, crisname, crisno,
     trgyrdy, trgmody, trgdady, trmyrdy, trmmody, trmdady,
@@ -291,7 +293,8 @@ icb_dyad <- read.csv(project_file("icbdy_v15.csv")) %>%
 # ============================================================
 # 2. Incorporate COW, GWN and ISO country code
 
-GWN_COW_ISO <- readxl::read_excel(project_file("Data_GWN_COW_ISO.xlsx", "GWN_COW_ISO.xlsx")) %>%
+#GWN_COW_ISO <- readxl::read_excel(project_file("Data_GWN_COW_ISO.xlsx", "GWN_COW_ISO.xlsx")) %>%
+GWN_COW_ISO <- read_excel("~/Democratic-Intervention/Data/Data_GWN_COW_ISO.xlsx") %>%  
   dplyr::select(COW_Code, COW_Name, COW_Abbr, GWN_Code, GWN_Name, GWN_Abbr, ISO3)
 
 icb_dyad <- icb_dyad %>%
@@ -326,7 +329,8 @@ icb_dyad <- icb_dyad %>%
 #   - PROTRAC: 1 -> 0; 2/3 -> 1
 #   - GRAVCR binary: 5 or 6 -> 1; otherwise 0
 
-icb1_select <- read.csv(project_file("ICB1 v15 data.csv", "icb1v15.csv")) %>%
+#icb1_select <- read.csv(project_file("ICB1 v15 data.csv", "icb1v15.csv")) %>%
+icb1_select <- read.csv("~/Democratic-Intervention/Data/ICB1 v15 data.csv") %>%
   dplyr::mutate(
     crisno  = as.integer(crisno),
     protrac = as.integer(protrac),
@@ -355,7 +359,8 @@ icb_dyad <- icb_dyad %>%
 # ============================================================
 # 4. Incorporate ICB2 actor-level intra-war indicators
 
-icb2_select <- read.csv(project_file("ICB2 v15 data.csv", "icb2v15.csv")) %>%
+#icb2_select <- read.csv(project_file("ICB2 v15 data.csv", "icb2v15.csv")) %>%
+icb2_select <- read.csv("~/Democratic-Intervention/Data/ICB2 v15 data.csv") %>%
   dplyr::mutate(
     crisno = as.integer(crisno),
     cracid = as.integer(cracid),
@@ -552,7 +557,8 @@ while (nrow(icb_dyad_unprocessed) > 0) {
 
 DROP_ACTORS <- c("SEATO", "Sihanouk", "UN", "Qaddhafi", "Sadat", "Arab League", "OAS", "Vietcong")
 
-intervener_raw <- read.csv(project_file("icb_interveners_prompt_run_20241122.csv")) %>%
+#intervener_raw <- read.csv(project_file("icb_interveners_prompt_run_20241122.csv")) %>%
+intervener_raw <- read.csv("~/Democratic-Intervention/Data/icb_interveners_prompt_run_20241122.csv") %>%
   dplyr::mutate(
     crisno = as.integer(crisno),
     cracid = as.integer(cracid),
@@ -601,7 +607,8 @@ if (is.list(crisis_dyad_duration$crisno)) {
 #   - regime_type_int = 1 if at least one democratic non-military peacemaker is present
 #   - continuous V-Dem traits remain averaged across non-military peacemakers
 
-vdem_raw <- read.csv(project_file("Data_vdem_select.csv"), check.names = FALSE)
+#vdem_raw <- read.csv(project_file("Data_vdem_select.csv"), check.names = FALSE)
+vdem_raw <- read.csv("~/Democratic-Intervention/Data/Data_vdem_select.csv", check.names = FALSE)
 
 cow_col <- first_existing_col(vdem_raw, c("COWcode", "cowcode", "COW_Code", "ccode"))
 year_col <- first_existing_col(vdem_raw, c("year"))
@@ -692,8 +699,8 @@ crisis_dyad_duration <- crisis_dyad_duration %>%
 # ============================================================
 # 10. Alliance ties
 
-
-alliance_key <- read.csv(project_file("Data_alliance_v4.1_by_dyad_yearly.csv")) %>%
+#alliance_key <- read.csv(project_file("Data_alliance_v4.1_by_dyad_yearly.csv")) %>%
+alliance_key <- read.csv("~/Democratic-Intervention/Data/Data_alliance_v4.1_by_dyad_yearly.csv") %>%
   dplyr::select(ccode1, ccode2, year) %>%
   dplyr::transmute(year = as.integer(year), c1 = as.integer(ccode1), c2 = as.integer(ccode2)) %>%
   dplyr::filter(!is.na(year), !is.na(c1), !is.na(c2)) %>%
@@ -731,8 +738,9 @@ crisis_dyad_duration <- crisis_dyad_duration %>%
 #   - milexint = mean intervener military expenditure among non-military peacemakers
 #   - milexratio = max(actor A, actor B) / min(actor A, actor B)
 
-
-nmc <- data.table::fread(project_file("NMC-60-abridged.csv"), select = c("ccode", "year", "milex")) %>%
+#nmc <- data.table::fread(project_file("NMC-60-abridged.csv"), select = c("ccode", "year", "milex"))
+nmc <- data.table::fread("~/Democratic-Intervention/Data/NMC-60-abridged.csv", select = c("ccode", "year", "milex")) %>%
+  
   dplyr::mutate(ccode = as.integer(ccode), year = as.integer(year), milex = dplyr::na_if(as.numeric(milex), -9)) %>%
   dplyr::distinct(ccode, year, .keep_all = TRUE)
 
@@ -758,8 +766,8 @@ crisis_dyad_duration <- crisis_dyad_duration %>%
 #   - cont = intervener contiguous with either crisis actor
 #   - contiguous_actors = actor A and actor B are contiguous
 
-
-cont_raw <- read.csv(project_file("Data_contdird.csv"))
+#cont_raw <- read.csv(project_file("Data_contdird.csv"))
+cont_raw <- read.csv("~/Democratic-Intervention/Data/Data_contdird.csv")
 
 cont_key <- cont_raw %>%
   dplyr::transmute(year = as.integer(year), c1 = as.integer(state1no), c2 = as.integer(state2no)) %>%
