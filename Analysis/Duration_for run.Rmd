@@ -1,0 +1,524 @@
+---
+title: "Duration Model"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    df_print: paged
+date: "2026-09-08"
+---
+
+```{r}
+#Helpers
+library(dplyr)
+
+mean_na <- function(x) {
+  x <- as.numeric(x)
+  if (all(is.na(x))) return(NA_real_)
+  mean(x, na.rm = TRUE)
+}
+
+binary_any_na <- function(x) {
+  x <- as.integer(x)
+  if (all(is.na(x))) return(NA_integer_)
+  as.integer(any(x == 1L, na.rm = TRUE))
+}
+```
+
+```{r}
+#icb_dyad <- read.csv("~/Democratic-Intervention/Data/icbdy_v15.csv") %>%
+icb_dyad <- read.csv(here::here("Data","icbdy_v15.csv")) %>%
+  dplyr::select(
+    namea, nameb, crisno, crisname, crdynum, 
+    statea,  stateb,
+    actnuma, actnumb, # whether they are crisis actors
+    trgyrdy, trgmody, trgdady,
+    trmyrdy, trmmody, trmdady,
+    ) %>%
+  dplyr::rename(
+    statea_COW = statea,
+    stateb_COW = stateb
+    ) %>%
+  dplyr::mutate(
+    dyadnum = dplyr::dense_rank(
+      paste(pmin(statea_COW, stateb_COW), pmax(statea_COW, stateb_COW), sep = "_")
+      ),
+    .before = 1
+    ) %>%
+  dplyr::distinct()
+```
+
+```{r} 
+#GWN_COW_ISO <- read_excel("~/Democratic-Intervention/Data/Data_GWN_COW_ISO.xlsx") %>%
+GWN_COW_ISO <- readxl::read_excel(here::here("Data","Data_GWN_COW_ISO.xlsx")) %>%
+  dplyr::select(COW_Code, GWN_Code, ISO3) %>%
+  dplyr::distinct(COW_Code, .keep_all = TRUE) %>%
+  dplyr::filter(!is.na(COW_Code)) %>%
+  dplyr::mutate(COW_Code = as.integer(COW_Code), GWN_Code = as.integer(GWN_Code))
+icb_dyad1 <- icb_dyad %>%
+  dplyr::left_join(
+    GWN_COW_ISO %>% dplyr::rename(statea_COW = COW_Code, statea_GWN = GWN_Code, statea_ISO3 = ISO3),
+    by = "statea_COW"
+    ) %>%
+  dplyr::left_join(
+    GWN_COW_ISO %>% dplyr::rename(stateb_COW = COW_Code, stateb_GWN = GWN_Code, stateb_ISO3 = ISO3),
+    by = "stateb_COW"
+  )
+```
+
+```{r}
+#icb1_select <- read.csv("~/Democratic-Intervention/Data/ICB1 v15 data.csv") %>%
+icb1_select <- read.csv(here::here("Data","ICB1 v15 data.csv")) %>%
+  dplyr::select(crisno, protrac, gravcr) %>%
+  dplyr::transmute(
+    crisno,
+    protrac = dplyr::case_when(
+      protrac == 1L ~ 0L,
+      protrac %in% c(2L, 3L) ~ 1L,
+      TRUE ~ NA_integer_
+      ),
+    gravcr = dplyr::case_when(
+      gravcr %in% c(0L, 1L, 2L, 3L, 4L, 7L) ~ 0L,
+      gravcr %in% c(5L, 6L) ~ 1L,
+      TRUE ~ NA_integer_
+      )
+    ) %>%
+  dplyr::distinct(crisno, .keep_all = TRUE)
+icb_dyad2 <- icb_dyad1 %>%
+  dplyr::left_join(icb1_select, by = "crisno")
+
+#icb2_select <- read.csv("~/Democratic-Intervention/Data/ICB2 v15 data.csv") %>%
+```
+
+```{r}
+#Combine intra-war crises
+icb_dyad3 <- icb_dyad2 %>%
+  dplyr::mutate(
+    combined_crisno = as.integer(crisno),
+    combined_crisname = crisname
+    )
+combined_groups <- list(
+  `16`  = c(16, 18, 25),
+  `54`  = c(54, 65, 67),
+  `74`  = c(74, 77, 78, 79, 81, 82, 83, 84, 85, 88, 89, 90, 91, 92, 93, 94, 95, 97, 99, 100, 101, 103, 107),
+  `109` = c(109, 116, 127),
+  `120` = c(120, 128),
+  `132` = c(132, 133, 140),
+  `195` = c(195, 209, 212, 219),
+  `210` = c(210, 213, 225, 230, 237, 241, 246, 249, 258),
+  `317` = c(317, 335, 348, 361, 385),
+  `426` = c(426, 483),
+  `474` = c(474, 496)
+  )
+combined_names <- c(
+  `16`  = "Greece Turkey War",
+  `54`  = "Spanish Civil War",
+  `74`  = "WW2",
+  `109` = "INDONESIA INDEP.",
+  `120` = "Arab/Israel Conflict",
+  `132` = "Korean War",
+  `195` = "Yemen War",
+  `210` = "Vietnam War",
+  `317` = "Iran/Iraq Conflict",
+  `426` = "Uganda/Rwanda Conflict",
+  `474` = "Iran/Saudi Conflict"
+  )
+for (anchor in names(combined_groups)) {
+  anchor_i <- as.integer(anchor)
+  members  <- combined_groups[[anchor]]
+  icb_dyad3$combined_crisno[icb_dyad3$crisno %in% members] <- anchor_i
+  }
+for (anchor in names(combined_names)) {
+  anchor_i <- as.integer(anchor)
+  members  <- combined_groups[[anchor]]
+  icb_dyad3$combined_crisname[icb_dyad3$crisno %in% members] <- combined_names[[anchor]]
+  } 
+```
+
+```{r}
+#Add interveners
+DROP_INTERVENERS <- c("SEATO", "Sihanouk", "UN", "Qaddhafi", "Sadat", "Arab League", "OAS", "Vietcong")
+#intervener <- read.csv("~/Democratic-Intervention/Data/icb_interveners_prompt_run_20241122.csv") %>%
+intervener <- read.csv(here::here("Data","icb_interveners_prompt_run_20241122.csv"))%>%
+  dplyr::mutate(
+    crisno = as.integer(crisno),
+    cracid = as.integer(cracid),
+    intervener_category_id = as.integer(intervener_category_id)
+    ) %>%
+  dplyr::filter(intervener_category_id != 1L, intervener_category_id != 5L) %>%
+  dplyr::filter(!actor %in% DROP_INTERVENERS) %>%
+  dplyr::select(-crisis_name, -intervener_category) %>%
+  dplyr::rename(intervener_COW = cracid, intervener = actor) %>%
+  dplyr::distinct(crisno, intervener_COW, .keep_all = TRUE) %>%
+  dplyr::left_join(
+    GWN_COW_ISO %>% dplyr::rename(
+      intervener_COW = COW_Code, 
+      intervener_GWN = GWN_Code, 
+      intervener_ISO3 = ISO3), 
+    by = "intervener_COW"
+    )
+icb_dyad4 <- icb_dyad3 %>% left_join(intervener, by = "crisno", relationship = "many-to-many")
+```
+
+```{r}
+#Add regime information, regime difference
+
+#==========================================
+#vdem <- read.csv("~/Democratic-Intervention/Data/Data_vdem_select.csv", check.names = FALSE)
+vdem <- read.csv(here::here("Data","Data_vdem_select.csv"), check.names = FALSE) %>%
+  dplyr::select(COWcode, year,	v2x_regime_amb,	v2xnp_pres,	v2x_polyarchy, v2x_freexp,	v2xcl_rol) %>%
+  dplyr::filter(!is.na(COWcode)) %>%
+  dplyr::distinct(COWcode, year, .keep_all = TRUE)
+
+icb_dyad5 <- icb_dyad4 %>%
+  dplyr::left_join(vdem, by = c("intervener_COW" = "COWcode", "trmyrdy" = "year"), relationship = "many-to-one") %>%
+  dplyr::mutate(
+    regime_intervener = dplyr::case_when(
+      is.na(v2x_regime_amb) ~ NA_integer_,
+      v2x_regime_amb > 4 ~ 1L,
+      TRUE ~ 0L
+      )
+    )
+
+#==========================================
+# derive regime_diff from state A/B regimes at crisis termination year
+vdem_amb <- vdem %>%
+  dplyr::select(COWcode, year, v2x_regime_amb) %>%
+  dplyr::distinct(COWcode, year, .keep_all = TRUE)
+icb_dyad5 <- icb_dyad5 %>%
+  dplyr::left_join(
+    vdem_amb %>% dplyr::rename(v2x_regime_amb_a = v2x_regime_amb),
+    by = c("statea_COW" = "COWcode", "trmyrdy" = "year"),
+    relationship = "many-to-one"
+    ) %>%
+  dplyr::left_join(
+    vdem_amb %>% dplyr::rename(v2x_regime_amb_b = v2x_regime_amb),
+    by = c("stateb_COW" = "COWcode", "trmyrdy" = "year"),
+    relationship = "many-to-one"
+    ) %>%
+  dplyr::mutate(
+    regime_a = dplyr::case_when(
+      is.na(v2x_regime_amb_a) ~ NA_integer_,
+      v2x_regime_amb_a > 4 ~ 1L,
+      TRUE ~ 0L
+      ),
+    regime_b = dplyr::case_when(
+      is.na(v2x_regime_amb_b) ~ NA_integer_,
+      v2x_regime_amb_b > 4 ~ 1L,
+      TRUE ~ 0L
+      ),
+    regime_diff = dplyr::case_when(
+      is.na(regime_a) | is.na(regime_b) ~ NA_integer_,
+      regime_a == 0L & regime_b == 0L ~ 0L,
+      regime_a == 1L & regime_b == 1L ~ 2L,
+      TRUE ~ 1L
+      )
+    ) 
+```
+
+```{r}
+#Cold War - Added in the following intra-war crisis combination part
+#icb_dyad6 <- icb_dyad5 %>%
+#  dplyr::mutate(
+#    trmyrdy = as.integer(trmyrdy),
+#    coldwar = dplyr::case_when(
+#      is.na(trmyrdy) ~ NA_integer_,
+#      trmyrdy >= 1947L & trmyrdy <= 1991L ~ 1L,
+#      TRUE ~ 0L
+#      )
+#    )
+```
+
+```{r}
+#Alliance ties
+#alliance <- read.csv("~/Democratic-Intervention/Data/Data_alliance_v4.1_by_dyad_yearly.csv") %>%
+alliance <- read.csv(here::here("Data","Data_alliance_v4.1_by_dyad_yearly.csv")) %>%
+  dplyr::select(ccode1, ccode2, year) %>%
+  dplyr::transmute(year = as.integer(year), ccode1 = as.integer(ccode1), ccode2 = as.integer(ccode2)) %>%
+  dplyr::filter(!is.na(year), !is.na(ccode1), !is.na(ccode2)) %>%
+  dplyr::mutate(c_lo = pmin(ccode1, ccode2), c_hi = pmax(ccode1, ccode2), alliance_with = 1) %>%
+  dplyr::distinct(year, c_lo, c_hi, alliance_with)
+icb_dyad6 <- icb_dyad5 %>%
+  dplyr::mutate(
+    A_lo = pmin(statea_COW, intervener_COW),
+    A_hi = pmax(statea_COW, intervener_COW),
+    B_lo = pmin(stateb_COW, intervener_COW),
+    B_hi = pmax(stateb_COW, intervener_COW)
+  ) %>%
+  dplyr::left_join(
+    alliance %>% dplyr::rename(alliance_with_a = alliance_with),
+    by = c("trmyrdy" = "year", "A_lo" = "c_lo", "A_hi" = "c_hi")
+  ) %>%
+  dplyr::left_join(
+    alliance %>% dplyr::rename(alliance_with_b = alliance_with),
+    by = c("trmyrdy" = "year", "B_lo" = "c_lo", "B_hi" = "c_hi")
+  ) %>%
+  dplyr::mutate(
+    alliance_with_a = dplyr::case_when(
+      trmyrdy < 2013L & !is.na(alliance_with_a) ~ 1L,
+      trmyrdy < 2013L & is.na(alliance_with_a) ~ 0L,
+      trmyrdy >= 2013L ~ NA_integer_,
+      ),
+    alliance_with_b = dplyr::case_when(
+      trmyrdy < 2013L & !is.na(alliance_with_b) ~ 1L,
+      trmyrdy < 2013L & is.na(alliance_with_b) ~ 0L,
+      trmyrdy >= 2013L ~ NA_integer_,
+      ),
+    ties_to_both = dplyr::case_when(
+      alliance_with_a == 1L & alliance_with_b == 1L ~ 1L,
+      alliance_with_a == 0L | alliance_with_b == 0L ~ 0L,
+      TRUE ~ NA_integer_
+      )
+  ) %>%
+  dplyr::select(-A_lo, -A_hi, -B_lo, -B_hi)
+```
+
+```{r}
+#Military capability
+#nmc <- data.table::fread("~/Democratic-Intervention/Data/NMC-60-abridged.csv", select = c("ccode", "year", "milex")) %>%
+  nmc <- data.table::fread(here::here("Data","NMC-60-abridged.csv"), select = c("ccode", "year", "milex")) %>%
+  dplyr::mutate(
+    ccode = as.integer(ccode), year = as.integer(year), 
+    milex = dplyr::na_if(as.numeric(milex), -9)
+    ) %>%
+  dplyr::distinct(ccode, year, .keep_all = TRUE)
+icb_dyad7 <- icb_dyad6 %>%
+  dplyr::left_join(nmc %>% dplyr::rename(milex_int = milex), by = c("intervener_COW" = "ccode", "trmyrdy" = "year"))
+icb_dyad7 <- icb_dyad7 %>%
+  dplyr::left_join(nmc %>% dplyr::rename(milex_a = milex), by = c("statea_COW" = "ccode", "trmyrdy" = "year")) %>%
+  dplyr::left_join(nmc %>% dplyr::rename(milex_b = milex), by = c("stateb_COW" = "ccode", "trmyrdy" = "year")) %>%
+  dplyr::mutate(
+    milexratio = dplyr::if_else(
+      is.na(milex_a) | is.na(milex_b) | pmin(milex_a, milex_b) <= 0,
+      NA_real_,
+      pmax(milex_a, milex_b) / pmin(milex_a, milex_b)
+      ),
+    milexratio = dplyr::if_else(is.infinite(milexratio), NA_real_, milexratio)
+    )
+```
+
+```{r}
+#Contiguity
+#cont_raw <- read.csv("~/Democratic-Intervention/Data/Data_contdird.csv")
+cont_raw <- read.csv(here::here("Data","Data_contdird.csv"))
+cont_key <- cont_raw %>%
+  dplyr::transmute(year = as.integer(year), c1 = as.integer(state1no), c2 = as.integer(state2no)) %>%
+  dplyr::filter(!is.na(year), !is.na(c1), !is.na(c2)) %>%
+  dplyr::mutate(c_lo = pmin(c1, c2), c_hi = pmax(c1, c2), cont_any = 1L) %>%
+  dplyr::distinct(year, c_lo, c_hi, cont_any)
+icb_dyad8 <- icb_dyad7 %>%
+  dplyr::mutate(
+    A_lo = pmin(intervener_COW, statea_COW),
+    A_hi = pmax(intervener_COW, statea_COW),
+    B_lo = pmin(intervener_COW, stateb_COW),
+    B_hi = pmax(intervener_COW, stateb_COW),
+    AB_lo = pmin(statea_COW, stateb_COW),
+    AB_hi = pmax(statea_COW, stateb_COW)
+  ) %>%
+  dplyr::left_join(cont_key %>% dplyr::rename(cont_A = cont_any), by = c("trmyrdy" = "year", "A_lo" = "c_lo", "A_hi" = "c_hi")) %>%
+  dplyr::left_join(cont_key %>% dplyr::rename(cont_B = cont_any), by = c("trmyrdy" = "year", "B_lo" = "c_lo", "B_hi" = "c_hi")) %>%
+  dplyr::left_join(cont_key %>% dplyr::rename(cont_AB = cont_any), by = c("trmyrdy" = "year", "AB_lo" = "c_lo", "AB_hi" = "c_hi")) %>%
+  dplyr::mutate(
+    contiguous_intervener = as.integer(!is.na(cont_A) | !is.na(cont_B)),
+    contiguous_actors = as.integer(!is.na(cont_AB))
+  ) %>%
+  dplyr::select(-A_lo, -A_hi, -B_lo, -B_hi, -AB_lo, -AB_hi, -cont_A, -cont_B, -cont_AB)
+```
+
+```{r}
+#Drop unnecessary variables
+#names(icb_dyad8)
+icb_dyad9 <- icb_dyad8 %>% select(
+  dyadnum, namea, nameb, combined_crisno, combined_crisname, crdynum, #KEY, dyad-level-1
+  crisno, crisname, actnuma, actnumb,                        #crisis-level-2, aggregation: store in list
+  trgyrdy, trgmody, trgdady, trmyrdy, trmmody, trmdady,      #crisis-level-2, aggregation: intra-war crisis
+  regime_diff, milexratio, contiguous_actors,                #dyad-level-1
+  protrac, gravcr,                                            #crisis-level-2, aggregation: intra-war crisis
+    #protrac: set as 1 if 1 exists for intra-war crisis
+    #gravcr: set as 1 if 1 exists for intra-war crisis
+  intervener, intervener_COW, intervener_category_id,        #intervener-level-3, aggregation: store in list
+  v2xnp_pres, v2x_polyarchy, v2x_freexp, v2xcl_rol, 
+  v2x_regime_amb, regime_intervener, ties_to_both, milex_int,
+  contiguous_intervener)
+#names(icb_dyad9)
+```
+
+```{r}
+#Collapse intra-war phases and intervener duplication
+icb_dyad10 <- data.frame()
+for (current_dyadnum in unique(icb_dyad9$dyadnum)) {
+  icb_dyad_processing <- icb_dyad9 %>%
+    dplyr::filter(dyadnum == current_dyadnum)
+  icb_dyad_processing <- icb_dyad_processing %>%
+    dplyr::mutate(
+      trg_date = as.Date(sprintf("%04d-%02d-%02d", trgyrdy, trgmody, trgdady)),
+      trm_date = as.Date(sprintf("%04d-%02d-%02d", trmyrdy, trmmody, trmdady))
+      ) %>%
+    dplyr::group_by(combined_crisno) %>%
+    dplyr::summarise(
+      dyadnum                = dplyr::first(dyadnum),
+      namea                  = dplyr::first(namea),
+      nameb                  = dplyr::first(nameb),
+      combined_crisno        = dplyr::first(combined_crisno),
+      combined_crisname      = dplyr::first(combined_crisname),
+      crdynum                = list(crdynum), 
+      crisno                 = list(crisno), 
+      crisname               = list(crisname), 
+#     actnuma                = list(actnuma), 
+#     actnumb                = list(actnumb), 
+      trg_date               = min(trg_date, na.rm = TRUE),
+      trm_date               = max(trm_date, na.rm = TRUE),
+      regime_diff            = dplyr::first(regime_diff),
+      milexratio             = dplyr::first(milexratio),
+      contiguous_actors      = dplyr::first(contiguous_actors),
+      protrac                = binary_any_na(protrac),
+      gravcr                 = binary_any_na(gravcr),
+#     coldwar
+      num_of_intervener      = dplyr::n_distinct(intervener_COW, na.rm = TRUE), #to check duplication
+      intervener             = list(intervener),
+      intervener_COW         = list(intervener_COW),
+      intervener_category_id = list(intervener_category_id),
+      v2xnp_pres             = mean_na(v2xnp_pres),
+      v2x_polyarchy          = mean_na(v2x_polyarchy),
+      v2x_freexp             = mean_na(v2x_freexp),
+      v2xcl_rol              = mean_na(v2xcl_rol),
+#     v2x_regime_amb         = mean_na(v2xnp_pres),
+      regime_intervener      = binary_any_na(regime_intervener),
+      ties_to_both           = binary_any_na(ties_to_both),
+      milex_int              = mean_na(milex_int), #mean military expenditure among non-military peacemakers
+      contiguous_intervener  = binary_any_na(contiguous_intervener),
+      .groups = "drop"
+      ) %>%
+    dplyr::arrange(trg_date) %>%
+    dplyr::mutate(
+      trgyrdy = as.integer(format(trg_date, "%Y")),
+      trgmody = as.integer(format(trg_date, "%m")),
+      trgdady = as.integer(format(trg_date, "%d")),
+      trmyrdy = as.integer(format(trm_date, "%Y")),
+      trmmody = as.integer(format(trm_date, "%m")),
+      trmdady = as.integer(format(trm_date, "%d")),
+      coldwar = dplyr::case_when(
+        is.na(trmyrdy) ~ NA_integer_,
+        trmyrdy >= 1947L & trmyrdy <= 1991L ~ 1L,
+        TRUE ~ 0L
+        )
+      )
+  icb_dyad10 <- dplyr::bind_rows(icb_dyad10, icb_dyad_processing)
+}
+```
+
+```{r}
+#Expand to duration style
+crisis_dyad_duration <- data.frame()
+for (current_dyadnum in unique(icb_dyad10$dyadnum)) 
+  {
+  icb_dyad_processing <- icb_dyad10 %>%
+    dplyr::filter(dyadnum == current_dyadnum) %>%
+    dplyr::arrange(trg_date)
+  n <- nrow(icb_dyad_processing)
+  for (i in seq_len(n)) 
+    {
+    current_row <- icb_dyad_processing[i, ]
+    current_trm_date <- current_row$trm_date
+    current_trm_year <- current_row$trmyrdy
+    if (i < n) 
+      {
+      next_row <- icb_dyad_processing[i + 1, ]
+      next_trg_date <- next_row$trg_date
+      next_trg_year <- next_row$trgyrdy
+      next_trm_date   <- next_row$trm_date
+      peace_duration <- next_trg_year - current_trm_year
+      if (peace_duration < 0) {
+        if (current_trm_date <= next_trm_date) { }
+        else { #current_trm_date > next_trm_date
+          icb_dyad_processing[i + 1, ] <- icb_dyad_processing[i, ]}}
+      else if (peace_duration == 0) {
+        if (current_trm_date > next_trg_date) {
+          if (current_trm_date <= next_trm_date) { } 
+          else { #current_trm_date > next_trm_date
+            icb_dyad_processing[i + 1, ] <- icb_dyad_processing[i, ]}}
+        else { #current_trm_date <= next_trg_date
+          crisis_dyad_duration <- dplyr::bind_rows(
+            crisis_dyad_duration, 
+            cbind(
+              current_row, 
+              year = current_trm_year, 
+              duration = 0,
+              onset = 1, 
+              next_crisname = next_row$combined_crisname,
+              next_crisno = next_row$combined_crisno,
+              next_trg_date))}}
+      else if (peace_duration >= 1 && peace_duration <= 10) {
+        for (j in 0:peace_duration) {
+          crisis_dyad_duration <- dplyr::bind_rows(
+            crisis_dyad_duration,
+            cbind(
+              current_row, 
+              year = current_trm_year + j,
+              duration = j,
+              onset = ifelse(j == peace_duration, 1, 0),
+              next_crisname = next_row$combined_crisname,
+              next_crisno = next_row$combined_crisno,
+              next_trg_date))}}
+      else if (peace_duration > 10) {
+        for (j in 0:10) {
+          crisis_dyad_duration <- dplyr::bind_rows(
+            crisis_dyad_duration,
+            cbind(
+              current_row, 
+              year = current_trm_year + j,
+              duration = j,
+              onset = 0,
+              next_crisname = NA,
+              next_crisno = NA,
+              next_trg_date = NA))}}}
+      else {
+        peace_duration <- min(10, 2020 - current_trm_year)
+        if (peace_duration >= 0) {
+          for (j in 0:peace_duration) {
+            crisis_dyad_duration <- dplyr::bind_rows(
+            crisis_dyad_duration, 
+            cbind(
+              current_row, 
+              year = current_trm_year + j,
+              duration = j,
+              onset = 0, 
+              next_crisname = NA,
+              next_crisno = NA,
+              next_trg_date = NA))}}}}}
+```
+
+```{r}
+#Model
+source(here::here("Analysis", "duration_models_updated.R"))
+
+duration_results <- run_duration_models(
+  crisis_dyad_duration,
+  output_dir = here::here("Output")
+)
+```
+
+```{r}
+
+dt_model_data <-
+  duration_results$models$dt_main_regime_intervener$sample
+
+cox_model_data <-
+  duration_results$models$cox_main_regime_intervener$sample
+
+
+View(crisis_dyad_duration)
+View(dt_model_data)
+View(cox_model_data)
+
+data.frame(
+  tables = c("crisis_dyad_duration", "dt_model_data", "cox_model_data"),
+  n_rows = c(
+    nrow(crisis_dyad_duration),
+    nrow(dt_model_data),
+    nrow(cox_model_data)
+  )
+)
+```
+

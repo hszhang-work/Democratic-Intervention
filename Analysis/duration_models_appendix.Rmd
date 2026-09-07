@@ -1,0 +1,51 @@
+## Updated Duration Models
+
+```{r updated-duration-model-fit, echo=TRUE, message=TRUE, warning=TRUE}
+source(here::here("Analysis", "duration_models_updated.R"))
+
+duration_results <- run_duration_models(
+  crisis_dyad_duration,
+  output_dir = here::here("Output"),
+  main_link = "logit",
+  time_link = "probit"
+)
+```
+
+### Estimation Sample
+
+```{r updated-duration-sample, echo=FALSE}
+knitr::kable(duration_results$sample_summary)
+```
+
+### Model Status
+
+```{r updated-duration-status, echo=FALSE}
+knitr::kable(duration_results$model_status[
+  c("model", "status", "rows", "spells", "dyads", "events", "detail")
+])
+```
+
+### Predicted Recurrence
+
+Discrete-time Figures 21-30 show conditional interval recurrence probabilities at
+`duration = 10`. Figures 31-35 show conditional probabilities over duration 0-10.
+Duration 0 is the crisis-termination calendar year, not a complete elapsed year.
+
+Cox Figures 21-30 show cumulative recurrence probabilities within 10 elapsed years,
+computed as `1 - S(10)`. They are not hazard ratios and do not have the same time
+scale or estimand as the discrete-time figures.
+
+```{r updated-duration-figures, echo=FALSE, out.width='100%'}
+figure_paths <- file.path(duration_results$output_dir, duration_results$figures$file)
+knitr::include_graphics(figure_paths)
+```
+
+### Complete Output
+
+The run folder contains an HTML report with all coefficient tables and figures,
+model-specific samples, warnings, PH diagnostics, prediction CSV files and fitted
+R objects. Inspect model warnings before interpreting results.
+
+```{r updated-duration-output-location, echo=FALSE}
+cat(file.path(duration_results$output_dir, "report.html"))
+```
