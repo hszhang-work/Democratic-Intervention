@@ -167,7 +167,7 @@ icb_dyad4 <- icb_dyad3 %>% left_join(intervener, by = "crisno", relationship = "
 #==========================================
 #vdem <- read.csv("~/Democratic-Intervention/Data/Data_vdem_select.csv", check.names = FALSE)
 vdem <- read.csv(here::here("Data","Data_vdem_select.csv"), check.names = FALSE) %>%
-  dplyr::select(COWcode, year,	v2x_regime_amb,	v2xnp_pres,	v2x_polyarchy, v2x_freexp,	v2xcl_rol) %>%
+  dplyr::select(COWcode, year,	v2x_regime_amb,	v2xnp_pres,	v2x_polyarchy, v2x_freexp_altinf,	v2x_civlib) %>%
   dplyr::filter(!is.na(COWcode)) %>%
   dplyr::distinct(COWcode, year, .keep_all = TRUE)
 
@@ -338,7 +338,7 @@ icb_dyad9 <- icb_dyad8 %>% select(
     #protrac: set as 1 if 1 exists for intra-war crisis
     #gravcr: set as 1 if 1 exists for intra-war crisis
   intervener, intervener_COW, intervener_category_id,        #intervener-level-3, aggregation: store in list
-  v2xnp_pres, v2x_polyarchy, v2x_freexp, v2xcl_rol, 
+  v2xnp_pres, v2x_polyarchy, v2x_freexp_altinf, v2x_civlib,
   v2x_regime_amb, regime_intervener, ties_to_both, milex_int,
   contiguous_intervener)
 #names(icb_dyad9)
@@ -381,8 +381,8 @@ for (current_dyadnum in unique(icb_dyad9$dyadnum)) {
       intervener_category_id = list(intervener_category_id),
       v2xnp_pres             = mean_na(v2xnp_pres),
       v2x_polyarchy          = mean_na(v2x_polyarchy),
-      v2x_freexp             = mean_na(v2x_freexp),
-      v2xcl_rol              = mean_na(v2xcl_rol),
+      v2x_freexp_altinf             = mean_na(v2x_freexp_altinf),
+      v2x_civlib              = mean_na(v2x_civlib),
 #     v2x_regime_amb         = mean_na(v2xnp_pres),
       regime_intervener      = binary_any_na(regime_intervener),
       ties_to_both           = binary_any_na(ties_to_both),

@@ -1,0 +1,10 @@
+"rule","description","rows","peace_spells","icb_crises","main_sample_spells","ties_sample_spells","main_sample_active_rows"
+"A_dem_ties_long","A. Democratic intervener with alliance ties to both sides and long peace",49,39,32,27,27,31
+"B1_low_model_dem_short","B1. Democratic intervener, low model-average spending, and short peace",15,9,7,7,7,9
+"B2_weaker_both_dem_short","B2. Democratic intervener spends less than both sides and peace is short",5,5,5,5,5,1
+"B3_weaker_strong_dem_short","B3. Democratic intervener spends less than the higher-spending side and peace is short",28,20,16,19,19,8
+"C_communication_long","C. High transparency, low personalism, and long peace",247,96,66,85,84,145
+"D_deterrence_long","D. Military spending advantage, assurance or intimidation, and long peace",101,72,50,66,65,93
+"E_dem_ties_short","E. Alliance ties to both sides and short peace (comparison)",9,8,8,6,6,5
+"F_weak_both_dem_long","F. Lower military spending than both sides and long peace (comparison)",27,22,19,21,21,15
+"G_communication_short","G. High transparency, low personalism, and short peace (comparison)",50,20,20,15,14,25

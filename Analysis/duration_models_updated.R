@@ -10,11 +10,11 @@
 # https://sandwich.r-forge.r-project.org/reference/vcovCL.html
 
 .dm_traits <- c(
-  regime_intervener = "Democratic intervener present",
-  v2xnp_pres = "Presidentialism",
-  v2xcl_rol = "Human rights (v2xcl_rol)",
-  v2x_polyarchy = "Electoral democracy",
-  v2x_freexp = "Freedom of expression"
+  regime_intervener = "Regime Type",
+  v2xnp_pres = "Personalism",
+  v2x_civlib = "Human Rights",
+  v2x_polyarchy = "Electoral Democracy",
+  v2x_freexp_altinf = "Transparency"
 )
 .dm_controls <- c("regime_diff", "coldwar", "milexratio",
                   "contiguous_intervener", "contiguous_actors", "gravcr", "protrac")
@@ -24,8 +24,7 @@
   if (!isTRUE(ok)) stop(message, call. = FALSE)
 }
 
-.dm_prepare <- function(panel, horizon = 10, study_end = as.Date("2020-12-31"),
-                        milex_scale = 1e7) {
+.dm_prepare <- function(panel, horizon = 10, study_end = as.Date("2020-12-31")) {
   required <- c("dyadnum", "combined_crisno", "year", "duration", "onset",
                 "trm_date", "next_trg_date", "num_of_intervener", .dm_covariates)
   missing <- setdiff(required, names(panel))
@@ -88,7 +87,6 @@
     }
   }
   d$regime_diff <- factor(d$regime_diff, levels = c("0", "1", "2"))
-  d$milex_int <- d$milex_int / milex_scale
   d$time_at_risk <- as.numeric(d$duration)
   spells <- dplyr::bind_rows(lapply(groups, function(ii) {
     z <- d[ii, ]
@@ -123,11 +121,11 @@
 
 .dm_formula <- function(family, kind, x, stratify_cox = FALSE) {
   interaction <- switch(kind,
-    main = c(x, "milex_int", "ties_to_both"),
-    milex = c(paste0(x, " * milex_int"), "ties_to_both"),
-    ties = c(paste0(x, " * ties_to_both"), "milex_int"),
-    time = if (family == "dt") c(paste0(x, " * time_at_risk"), "milex_int", "ties_to_both")
-           else c(x, paste0("tt(", x, ")"), "milex_int", "ties_to_both")
+    main = c(x, "log(milex_int)"),
+    milex = paste0(x, " * log(milex_int)"),
+    ties = c(paste0(x, " * ties_to_both"), "log(milex_int)"),
+    time = if (family == "dt") c(paste0(x, " * time_at_risk"), "log(milex_int)")
+           else c(x, paste0("tt(", x, ")"), "log(milex_int)")
   )
   rhs <- c(interaction, .dm_controls)
   if (family == "dt") rhs <- c(rhs, "time_at_risk", "I(time_at_risk^2)", "I(time_at_risk^3)")
@@ -141,7 +139,9 @@
 .dm_fit <- function(data, family, kind, x, link, stratify_cox) {
   f <- .dm_formula(family, kind, x, stratify_cox)
   vars <- all.vars(f)
-  dd <- droplevels(data[stats::complete.cases(data[vars]), ])
+  # The natural logarithm requires positive military expenditure.
+  eligible <- stats::complete.cases(data[vars]) & data$milex_int > 0
+  dd <- droplevels(data[eligible, ])
   .dm_check(nrow(dd) > 0, "No complete cases.")
   event_name <- if (family == "dt") "onset" else "event"
   .dm_check(sum(dd[[event_name]]) > 0 && sum(dd[[event_name]] == 0) > 0,
@@ -182,7 +182,7 @@
 .dm_reference <- function(m) {
   s <- m$sample[!duplicated(m$sample$spell_id), ]
   r <- s[1, , drop = FALSE]
-  vars <- intersect(c(.dm_covariates, "spell_order_group"), names(s))
+  vars <- intersect(all.vars(stats::delete.response(stats::terms(m$fit))), names(s))
   binary <- c("regime_intervener", "coldwar", "ties_to_both", "contiguous_intervener",
               "contiguous_actors", "gravcr", "protrac")
   for (v in vars) {
@@ -201,11 +201,19 @@
   s <- m$sample[!duplicated(m$sample$spell_id), ]
   x <- m$x
   vals <- if (x == "regime_intervener") c(0, 1) else range(s[[x]])
-  lev <- if (x == "regime_intervener") c("No democratic intervener", "Democratic intervener present")
-         else paste(c("Minimum", "Maximum"), format(signif(vals, 3), trim = TRUE))
+  lev <- if (x == "regime_intervener") {
+    c("Non-Democracy", "Democracy")
+  } else {
+    paste0(c("Low ", "High "), .dm_traits[[x]], " (", c("min ", "max "),
+           format(signif(vals, 3), trim = TRUE), ")")
+  }
   axis_values <- switch(kind,
-    milex = seq(stats::quantile(s$milex_int, trim_milex[1]),
-                stats::quantile(s$milex_int, trim_milex[2]), length.out = 80),
+    milex = {
+      bounds <- stats::quantile(s$milex_int, trim_milex, names = FALSE)
+      grid <- exp(seq(log(bounds[1]), log(bounds[2]), length.out = 80))
+      grid[c(1, length(grid))] <- bounds
+      grid
+    },
     ties = c(0, 1), time = seq(0, horizon, by = .1))
   axis_name <- switch(kind, milex = "milex_int", ties = "ties_to_both", time = "time_at_risk")
   idx <- expand.grid(axis = axis_values, trait = seq_along(vals))
@@ -246,42 +254,54 @@
              conf.high = 1 - as.numeric(z$lower))
 }
 
-.dm_plot <- function(pred, m, title, horizon, milex_scale) {
-  p <- ggplot2::ggplot(pred, ggplot2::aes(x = plot_x, y = estimate, color = scenario))
+.dm_plot <- function(pred, m, horizon) {
+  colors <- c("#F8766D", "#00BFC4")
+  legend_title <- .dm_traits[[m$x]]
   if (m$kind == "ties") {
-    # Deliberately no geom_line or geom_ribbon across a binary alliance variable.
-    p <- p + ggplot2::geom_pointrange(
-      ggplot2::aes(ymin = conf.low, ymax = conf.high, shape = scenario),
-      position = ggplot2::position_dodge(width = .22), linewidth = .65, size = .55) +
-      ggplot2::scale_x_continuous(breaks = c(0, 1), labels = c("No", "Yes"), limits = c(-.3, 1.3))
+    pred$plot_x <- factor(pred$plot_x, levels = c(0, 1),
+                          labels = c("No Ties", "Ties to Both Sides"))
+    dodge <- ggplot2::position_dodge(width = .2)
+    p <- ggplot2::ggplot(pred, ggplot2::aes(x = plot_x, y = estimate, color = scenario)) +
+      ggplot2::geom_point(position = dodge, size = 3) +
+      ggplot2::geom_errorbar(ggplot2::aes(ymin = conf.low, ymax = conf.high),
+                             position = dodge, width = .1)
   } else {
-    p <- p + ggplot2::geom_ribbon(ggplot2::aes(ymin = conf.low, ymax = conf.high, fill = scenario),
-                                 alpha = .14, color = NA, show.legend = FALSE) +
-      ggplot2::geom_line(ggplot2::aes(linetype = scenario), linewidth = .9)
-    if (m$kind == "time") p <- p + ggplot2::scale_x_continuous(breaks = seq(0, horizon, 2))
+    if (m$kind == "milex") {
+      # Plot one tick per estimated spell, within the displayed prediction range.
+      s <- m$sample[!duplicated(m$sample$spell_id), ]
+      x <- s$milex_int
+      limits <- range(pred$plot_x)
+      rug <- data.frame(plot_x = x[x >= limits[1] & x <= limits[2]])
+    } else {
+      # Use observed annual risk intervals, not the prediction grid.
+      rug <- data.frame(plot_x = m$sample$time_at_risk)
+    }
+    p <- ggplot2::ggplot(pred, ggplot2::aes(x = plot_x, y = estimate,
+                                            color = scenario, fill = scenario)) +
+      ggplot2::geom_ribbon(ggplot2::aes(ymin = conf.low, ymax = conf.high),
+                           alpha = .15, color = NA) +
+      ggplot2::geom_line(linewidth = 1) +
+      ggplot2::geom_rug(data = rug, ggplot2::aes(x = plot_x), inherit.aes = FALSE,
+                        sides = "b", color = "black", alpha = .2)
+    if (m$kind == "milex") {
+      p <- p + ggplot2::scale_x_log10(labels = scales::label_number(big.mark = ","))
+    } else {
+      p <- p + ggplot2::scale_x_continuous(breaks = seq(0, horizon, 2))
+    }
   }
   ylab <- if (m$family == "cox") "Predicted recurrence probability within 10 elapsed years"
           else if (m$kind == "time") "Conditional probability of crisis recurrence"
           else "Conditional recurrence probability at duration = 10"
-  xlab <- switch(m$kind, ties = "At least one intervener allied with both sides",
-                 milex = paste0("Mean intervener military expenditure (NMC milex / ",
-                                format(milex_scale, scientific = FALSE), ")"),
-                 time = "Calendar-year duration since crisis termination (0 = termination year)")
-  subtitle <- if (m$family == "cox") "Cox model; 1 - S(10), not a hazard ratio"
-              else paste0("Discrete-time ", m$fit$family$link, "; ", .dm_traits[[m$x]])
-  p + ggplot2::scale_color_manual(values = c("#236487", "#AD4F2D")) +
-    ggplot2::scale_fill_manual(values = c("#236487", "#AD4F2D")) +
-    ggplot2::scale_y_continuous(labels = scales::label_percent(accuracy = 1)) +
+  xlab <- switch(m$kind, ties = "Ties to Both Sides",
+                 milex = "Mean intervener military expenditure (log scale)",
+                 time = "Years since crisis termination (0 = termination year)")
+  p + ggplot2::scale_color_manual(name = legend_title, values = colors) +
+    ggplot2::scale_fill_manual(name = legend_title, values = colors) +
+    ggplot2::scale_y_continuous(labels = scales::percent_format()) +
     ggplot2::coord_cartesian(ylim = c(0, min(1, max(pred$conf.high, na.rm = TRUE) * 1.05))) +
-    ggplot2::labs(title = title, subtitle = subtitle, x = xlab, y = ylab,
-                  color = NULL, shape = NULL, linetype = NULL,
-                  caption = paste("Pointwise 95% CIs; dyad-clustered uncertainty.",
-                                  "Other covariates at spell-level medians/modes of this model's sample.")) +
-    ggplot2::theme_bw(base_size = 11) +
-    ggplot2::theme(panel.grid.minor = ggplot2::element_blank(),
-                   legend.position = "bottom", plot.title = ggplot2::element_text(face = "bold"),
-                   plot.caption = ggplot2::element_text(size = 8, hjust = 0),
-                   plot.margin = ggplot2::margin(12, 16, 12, 12))
+    ggplot2::labs(x = xlab, y = ylab) +
+    ggplot2::theme_minimal(base_size = 13) +
+    ggplot2::theme(legend.position = "bottom")
 }
 
 .dm_support <- function(m, id) {
@@ -309,7 +329,7 @@
 run_duration_models <- function(crisis_dyad_duration,
                                 output_dir = here::here("Output"),
                                 main_link = "logit", time_link = "probit",
-                                milex_scale = 1e7, trim_milex = c(.05, .95),
+                                trim_milex = c(.05, .95),
                                 stratify_cox = FALSE, fit_cox_time = TRUE,
                                 make_figures = TRUE, study_end = as.Date("2020-12-31")) {
   packages <- c("dplyr", "survival", "sandwich", "ggplot2", "scales", "here")
@@ -320,7 +340,6 @@ run_duration_models <- function(crisis_dyad_duration,
   .dm_check(length(trim_milex) == 2 && all(is.finite(trim_milex)) &&
               0 <= trim_milex[1] && trim_milex[1] < trim_milex[2] && trim_milex[2] <= 1,
             "trim_milex must contain two increasing probabilities.")
-  .dm_check(is.finite(milex_scale) && milex_scale > 0, "milex_scale must be positive.")
   horizon <- 10
   # Keep each run separate, so a failed model cannot leave an old figure looking current.
   dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
@@ -330,7 +349,7 @@ run_duration_models <- function(crisis_dyad_duration,
   for (sub in c("figures", "tables", "models")) dir.create(file.path(run_dir, sub))
   save_csv <- function(x, name) utils::write.csv(x, file.path(run_dir, "tables", paste0(name, ".csv")),
                                                row.names = FALSE, na = "")
-  data <- .dm_prepare(crisis_dyad_duration, horizon, study_end, milex_scale)
+  data <- .dm_prepare(crisis_dyad_duration, horizon, study_end)
   save_csv(data$audit, "spell_audit")
   save_csv(data$dt, "discrete_time_analysis_data")
   save_csv(data$cox, "cox_analysis_data")
@@ -383,8 +402,9 @@ run_duration_models <- function(crisis_dyad_duration,
       samples[[id]] <- data.frame(model = id, spell_id = unique(m$sample$spell_id))
       supports[[id]] <- .dm_support(m, id)
       ref <- .dm_reference(m)
-      refs[[id]] <- data.frame(model = id, variable = .dm_covariates,
-                               value = vapply(ref[.dm_covariates], as.character, character(1)))
+      ref_vars <- intersect(.dm_covariates, all.vars(stats::delete.response(stats::terms(m$fit))))
+      refs[[id]] <- data.frame(model = id, variable = ref_vars,
+                               value = vapply(ref[ref_vars], as.character, character(1)))
       if (length(warnings_seen)) messages[[id]] <- data.frame(model = id, stage = "fit",
                                                              message = unique(warnings_seen))
       if (family == "cox" && kind != "time" && !severe) {
@@ -410,8 +430,8 @@ run_duration_models <- function(crisis_dyad_duration,
                          ". ", .dm_traits[[x]])
         filename <- paste0(if (family == "dt") "Figure_" else "Cox_Figure_", number, "_", id, ".png")
         if (make_figures) {
-          p <- .dm_plot(pred, m, title, horizon, milex_scale)
-          ggplot2::ggsave(file.path(run_dir, "figures", filename), p, width = 9.3, height = 5.6,
+          p <- .dm_plot(pred, m, horizon)
+          ggplot2::ggsave(file.path(run_dir, "figures", filename), p, width = 8, height = 6,
                           units = "in", dpi = 300, bg = "white")
         }
         manifests[[id]] <- data.frame(model = id, title = title,
@@ -437,7 +457,7 @@ run_duration_models <- function(crisis_dyad_duration,
   save_csv(dplyr::bind_rows(refs), "prediction_reference_values")
   save_csv(manifest, "figure_manifest")
   saveRDS(models, file.path(run_dir, "models", "fitted_models.rds"))
-  settings <- list(main_link = main_link, time_link = time_link, milex_scale = milex_scale,
+  settings <- list(main_link = main_link, time_link = time_link, milex_transform = "log",
                    trim_milex = trim_milex, stratify_cox = stratify_cox,
                    study_end = study_end, horizon = horizon, fit_cox_time = fit_cox_time)
   saveRDS(settings, file.path(run_dir, "models", "settings.rds"))
@@ -473,9 +493,10 @@ run_duration_models <- function(crisis_dyad_duration,
     "<p>Discrete time: calendar-year duration 0-10; 0 is the termination-year risk interval. Figures 21-30 show the conditional probability at duration=10, NOT a cumulative ten-year probability. Figures 31-35 show the conditional interval hazard, NOT an instantaneous continuous-time rate.</p>",
     "<p>Cox: elapsed gap in days/365.25, right-censored at 10 elapsed years or observation end. Figure y-values are 1-S(10). Calendar-year and exact elapsed-year estimands differ. Same-day events remain at time=0; inspect spell_audit.csv.</p>",
     "<p>Cluster-robust uncertainty uses dyadnum, not list-valued crdynum. Figures have pointwise two-sided 95% intervals. Reference covariates use spell-level medians/modes from each model's complete-case sample. Min/max traits and military grids also use that sample. These are profiles, not sample-average causal effects.</p>",
-    "<p>No unavailable milint, ties_to_one or v2x_regime_amb control is fabricated. All four continuous traits use the exact supplied columns. Missing covariates exclude entire spells because within-spell constancy is checked first.</p>",
+    "<p>No unavailable milint, ties_to_one or v2x_regime_amb control is fabricated. Human Rights uses v2x_civlib and Transparency uses v2x_freexp_altinf. Only alliance interaction models require ties_to_both. Missing covariates in each formula exclude entire spells because within-spell constancy is checked first.</p>",
     "<p>Default Cox models pool gap-time risk sets and cluster by dyad; this is not an exact replication of Beardsley's conditional gap-time stratification. Optional stratify_cox=TRUE stratifies by observed retained-spell order (capped at 5), not recovered full historical event order.</p>",
     "<p>PH diagnostics below are standard Schoenfeld-residual diagnostics, not cluster-robust hypothesis tests. A time interaction relaxes PH for the focal trait only. Extended Cox time models use tt(x)=x*t at risk-set time, never x multiplied by each spell's final observed duration.</p>",
+    "<p>Models use the natural log of mean intervener military expenditure and require positive expenditure. Military expenditure figures show original NMC values on a logarithmic axis.</p>",
     "<h2>Sample</h2>", table_html(summary_table), "<h2>Model status</h2>", table_html(status),
     "<h2>Warnings / failures</h2>", table_html(messages),
     "<h2>Figures</h2>")

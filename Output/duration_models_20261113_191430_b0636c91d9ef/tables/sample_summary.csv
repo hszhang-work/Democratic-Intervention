@@ -1,0 +1,11 @@
+"measure","value"
+"Input rows",6479
+"Input spells",805
+"Spells with interveners",652
+"DT rows",5192
+"DT events",254
+"Cox spells",652
+"Cox events",251
+"Panel events censored at exact Cox cutoff",3
+"Same-day Cox events",0
+"Nonintervened/unknown-count spells excluded",153

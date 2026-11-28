@@ -1,0 +1,117 @@
+field,label,description
+query_groups,Screening Criteria Met,Each record can satisfy several rules. Counts across rules can overlap.
+record_id,Unique Intervener Record ID,Unique key of the form spell_id:crdynum:intervener_COW.
+spell_id,Peace Spell ID,Key of the form dyadnum_combined_crisno. Interveners from the same spell share an outcome.
+crisno,ICB Crisis ID,
+crisname,Original ICB Crisis Name,
+combined_crisno,Combined Crisis ID,
+crdynum,ICB Crisis Dyad Record ID,
+namea,Disputant A,
+nameb,Disputant B,
+intervener,Intervener (Source Name),
+attribute_year,Year of Intervener Attributes,"Original phase end year used for country-level spending, regime measures, and alliance ties."
+spell_end_date,Crisis End Date (Peace Starts),
+peace_description,Peace Duration and Event Status,
+peace_years,Observed Peace Duration (Years),"Cox time, calculated as elapsed days / 365.25 and capped at 10 years. A censored duration is a lower bound."
+recurrence_observed,Observed Recurrence (1 = Yes),1 = recurrence within the exact observation window. 0 = right-censored.
+next_crisno,Next Crisis ID,
+next_crisname,Next Crisis Name,
+next_trg_date,Next Crisis Trigger Date,The annual panel can record a next crisis beyond the exact 10-year cutoff even when the Cox event is 0.
+intervener_category_id,Intervention Category Code,
+category_label_source,Source Category Label,
+regime_intervener,Democratic Intervener (1 = Yes),1 if the individual intervener’s v2x_regime_amb exceeds 4.
+ties_to_both,Alliance Ties to Both Parties (1 = Yes),COW alliance data record an alliance with each party. Coverage follows the model’s missing-data coding from 2013 onward.
+alliance_with_a,Alliance With A,
+alliance_with_b,Alliance With B,
+milex_int,Intervener Spending (NMC Units),NMC military expenditure for the specific intervener in the original phase end year. Zero and missing values are distinct.
+individual_log_milex,Log Intervener Spending,Natural logarithm of individual intervener spending. Blank if spending is zero or missing.
+milex_a,Disputant A Spending (NMC Units),
+milex_b,Disputant B Spending (NMC Units),
+ratio_to_a,Spending Ratio to Disputant A,
+ratio_to_b,Spending Ratio to Disputant B,
+ratio_to_stronger,Spending Ratio to Higher-Spending Party,
+ratio_to_weaker,Spending Ratio to Lower-Spending Party,
+v2xnp_pres,Personalism (Intervener),
+v2x_civlib,Human Rights (Intervener),"V-Dem Civil Liberties Index, labeled Human Rights in the models."
+v2x_polyarchy,Electoral Democracy (Intervener),
+v2x_freexp_altinf,Transparency (Intervener),"V-Dem Freedom of Expression and Alternative Sources of Information Index, labeled Transparency in the models."
+model_milex_mean,Model Mean Spending (NMC Units),Arithmetic mean of spending across the intervener and phase records for a peace spell.
+model_log_milex_mean,Log Model Mean Spending,Natural logarithm of the spell-level arithmetic mean.
+model_regime_any,Any Democratic Intervener in Spell,1 if any intervener in the peace spell is coded democratic.
+model_ties_any,Any Intervener with Ties to Both Parties,1 if any intervener in the spell is allied to both parties. The democratic and allied interveners can be different countries in the model.
+model_personalism,Personalism (Spell Mean),
+model_human_rights,Human Rights (Spell Mean),
+model_electoral_democracy,Electoral Democracy (Spell Mean),
+model_transparency,Transparency (Spell Mean),
+num_of_intervener,Number of Interveners in Spell,
+all_recorded_interveners,All Recorded Interveners in Spell,"Interveners retained by the model, including countries coded category 6."
+in_cox_main,Cox Main Model Sample,Membership from the saved Cox main model sample.
+in_cox_ties,Cox Alliance Interaction Sample,Membership from the saved Cox alliance interaction model sample.
+record_notes,Review Notes,
+dyadnum,Dyadnum,
+statea_COW,Statea COW,
+stateb_COW,Stateb COW,
+actnuma,Actnuma,
+actnumb,Actnumb,
+trgyrdy,Trgyrdy,
+trgmody,Trgmody,
+trgdady,Trgdady,
+trmyrdy,Trmyrdy,
+trmmody,Trmmody,
+trmdady,Trmdady,
+statea_GWN,Statea GWN,
+statea_ISO3,Statea ISO3,
+stateb_GWN,Stateb GWN,
+stateb_ISO3,Stateb ISO3,
+protrac,Protracted Conflict,
+gravcr,High Crisis Severity,
+combined_crisname,Combined Crisis Name,
+intervener_COW,Intervener COW Code,
+intervener_GWN,Intervener GWN,
+intervener_ISO3,Intervener ISO3,
+v2x_regime_amb,Intervener V-Dem Regime Score,
+v2x_regime_amb_a,Disputant A V-Dem Regime Score,
+v2x_regime_amb_b,Disputant B V-Dem Regime Score,
+regime_a,Regime A,
+regime_b,Regime B,
+regime_diff,Disputant Regime Combination,"0 = neither party democratic, 1 = mixed dyad, 2 = both parties democratic. Values are for the original phase."
+milexratio,Higher-to-Lower Disputant Spending Ratio,
+contiguous_intervener,Intervener Contiguous to Either Party,
+contiguous_actors,Disputants Contiguous,
+us_intervener,Us Intervener,
+panel_event,Recurrence in Annual Panel,
+last_duration,Last Duration Index in Annual Panel,
+last_year,Last Year in Annual Panel,
+observed_spell_order,Observed Spell Order,
+spell_order_group,Spell Order Group,
+has_intervener,Has Intervener,
+event_recensored,Annual Event Censored in Exact-Time Model,
+cox_eligible,Cox Eligible,
+in_dt_main,Discrete-Time Main Model Sample,
+in_dt_ties,Discrete-Time Alliance Interaction Sample,
+spell_crisis_name,Spell Crisis Name,
+spell_start_date,Combined Crisis Start Date,
+source_crisis_ids,Original Crisis IDs in Spell,
+source_crisis_names,Source Crisis Names,
+source_crisis_count,Source Crisis Count,
+phase_start_date,Phase Start Date,
+phase_end_date,Phase End Date,
+category_by_id,Category By Id,
+category_label_mismatch,Category Label Mismatch,The source numeric code and source category label differ.
+category_6,Category 6,Source code for none of the above. Review the historical record for the actor’s role.
+intervener_is_disputant,Intervener Is Disputant,The COW code of the recorded intervener matches that of a disputant in the dyad.
+multi_phase,Multi Phase,
+long_peace,Long Peace,
+short_peace,Short Peace,
+low_model_milex,Low Model Milex,
+weak_vs_both,Weak Vs Both,
+weak_vs_stronger,Weak Vs Stronger,
+A_dem_ties_long,"A. Democratic, Tied to Both, Long Peace",
+B1_low_model_dem_short,B1. Low Spending and Short Peace,"Model-average and individual democratic intervener spending are both at or below Q25 of the main model’s mean expenditure, with recurrence within two years."
+B2_weaker_both_dem_short,B2. Below Both Parties and Short Peace,"Democratic intervener spends less than each party, with recurrence within two years."
+B3_weaker_strong_dem_short,B3. Below Higher-Spending Party and Short Peace,"Democratic intervener spends less than the higher-spending party, with recurrence within two years. Includes B2."
+C_communication_long,C. Communication Conditions and Long Peace,"Democratic intervener, spell-average transparency at or above Q75, spell-average personalism at or below Q25, and long peace."
+D_deterrence_long,D. Deterrence Conditions and Long Peace,"Democratic intervener spending at least as much as each party, code 2 or 4, and long peace."
+E_dem_ties_short,E. Both Alliance Ties and Short Peace,
+F_weak_both_dem_long,F. Below Both Parties and Long Peace,
+G_communication_short,G. Communication Conditions and Short Peace,
